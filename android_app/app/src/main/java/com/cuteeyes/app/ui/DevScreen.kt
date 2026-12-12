@@ -216,6 +216,9 @@ private fun DevArea() {
                                 Axis("Z", o.optDouble("az"))
                                 InfoRow("|a|", String.format("%.2f g (about 1.00 when still)", o.optDouble("g")))
                                 InfoRow("Shakes detected", o.optInt("shakes").toString())
+                                InfoRow("Jolts counted", o.optInt("peaks").toString() + "  (3 quick jolts = 1 shake)")
+                                InfoRow("Rotation", "%.0f °/s".format(o.optDouble("gyro", 0.0)))
+                                InfoRow("Data format", o.optString("imuOrder", "-"))
                             }
                         }
                     }

@@ -63,7 +63,7 @@ void drawWeatherIcon(int x, int y, int code, bool day) {
 // ---------------------------------------------------------------------------
 //  Clock face (24-hour)
 // ---------------------------------------------------------------------------
-void drawClockFace(const WeatherData &w) {
+void drawClockClassic(const WeatherData &w) {
   time_t now = time(nullptr);
   struct tm t;
   localtime_r(&now, &t);
@@ -116,6 +116,194 @@ void drawClockFace(const WeatherData &w) {
 }
 
 // ---------------------------------------------------------------------------
+//  More clock styles (chosen in the app: Settings -> Display -> Clock style)
+// ---------------------------------------------------------------------------
+uint8_t fitSize(const String &s, uint8_t preferred, int maxW);   // defined below
+
+enum ClockStyle { CLOCK_CLASSIC, CLOCK_ANALOG, CLOCK_ORBIT, CLOCK_WORDS, CLOCK_EYES, CLOCK_PHOTO, CLOCK_COUNT };
+
+static bool clockNow(struct tm &t) {
+  time_t now = time(nullptr);
+  localtime_r(&now, &t);
+  return timeValid();
+}
+
+// Point on a circle: 0 deg = 12 o'clock, clockwise
+static float cxAt(float deg, float r) { return MID_X + sinf(deg * DEG_TO_RAD) * r; }
+static float cyAt(float deg, float r) { return 120 - cosf(deg * DEG_TO_RAD) * r; }
+
+void drawClockAnalog(const WeatherData &w) {
+  struct tm t;
+  bool ok = clockNow(t);
+  gfx->fillCircle(MID_X, 120, 118, MK_RGB(10, 14, 28));
+  gfx->drawCircle(MID_X, 120, 117, C_CYAN);
+  for (int i = 0; i < 60; i++) {                     // minute ticks, longer every 5 minutes
+    float a = i * 6, r1 = (i % 5 == 0) ? 98 : 105;
+    thickLine(cxAt(a, r1), cyAt(a, r1), cxAt(a, 110), cyAt(a, 110), i % 5 == 0 ? 3 : 1, i % 15 == 0 ? C_CYAN : C_LABEL);
+  }
+  const char *nums[4] = { "12", "3", "6", "9" };
+  for (int i = 0; i < 4; i++) {
+    float a = i * 90;
+    gfx->setTextSize(2);
+    gfx->setTextColor(C_WHITE);
+    int w2 = strlen(nums[i]) * 6;
+    gfx->setCursor(cxAt(a, 80) - w2, cyAt(a, 80) - 7);
+    gfx->print(nums[i]);
+  }
+  if (ok) {                                           // date window
+    char d[4];
+    snprintf(d, sizeof(d), "%d", t.tm_mday);
+    gfx->fillRoundRect(150, 112, 30, 18, 4, MK_RGB(30, 36, 60));
+    gfx->setTextSize(1);
+    gfx->setTextColor(C_CYAN);
+    gfx->setCursor(165 - strlen(d) * 3, 117);
+    gfx->print(d);
+    if (w.haveWeather) {
+      String ts = String((int)lroundf(w.temp)) + "C";
+      printCentered(ts, 156, 1, C_LABEL);
+    }
+    uint32_t ms = millis() % 1000;
+    float sec = t.tm_sec + ms / 1000.0f;             // smooth sweeping second hand
+    float minA = (t.tm_min + sec / 60.0f) * 6;
+    float hourA = ((t.tm_hour % 12) + t.tm_min / 60.0f) * 30;
+    thickLine(MID_X, 120, cxAt(hourA, 52), cyAt(hourA, 52), 7, C_WHITE);
+    thickLine(MID_X, 120, cxAt(minA, 78), cyAt(minA, 78), 5, C_CYAN);
+    thickLine(cxAt(sec * 6 + 180, 16), cyAt(sec * 6 + 180, 16), cxAt(sec * 6, 92), cyAt(sec * 6, 92), 2, C_PINK);
+  }
+  gfx->fillCircle(MID_X, 120, 6, C_PINK);
+  gfx->fillCircle(MID_X, 120, 2, C_BLACK);
+}
+
+void drawClockOrbit(const WeatherData &w) {
+  struct tm t;
+  bool ok = clockNow(t);
+  int h12 = ok ? (t.tm_hour % 12) : -1;
+  for (int i = 0; i < 12; i++) {                      // 12 hour "planets"
+    float a = i * 30;
+    bool past = ok && i <= h12, cur = ok && i == h12;
+    gfx->fillCircle(cxAt(a, 104), cyAt(a, 104), cur ? 8 : 4, cur ? C_PINK : past ? C_CYAN : MK_RGB(40, 46, 70));
+  }
+  gfx->fillArc(MID_X, 120, 88, 84, 0, 360, MK_RGB(28, 32, 52));      // minute ring
+  if (ok && t.tm_min > 0) gfx->fillArc(MID_X, 120, 88, 84, 270, 270 + t.tm_min * 6, C_CYAN);
+  if (ok) {                                           // seconds comet with a fading tail
+    float sec = t.tm_sec + (millis() % 1000) / 1000.0f;
+    for (int k = 0; k < 8; k++) {
+      float a = (sec - k * 0.25f) * 6;
+      gfx->fillCircle(cxAt(a, 72), cyAt(a, 72), 4 - k / 2, scaled(255, 225, 120, 1.0f - k / 8.0f));
+    }
+    char hm[6];
+    strftime(hm, sizeof(hm), "%H:%M", &t);
+    printCentered(hm, 104, 4, C_WHITE);
+    char d[16];
+    strftime(d, sizeof(d), "%a %d", &t);
+    String ds = d;
+    ds.toUpperCase();
+    printCentered(ds, 142, 1, C_LABEL);
+  } else {
+    printCentered("--:--", 104, 4, C_DIM);
+  }
+}
+
+static const char *const HOUR_WORDS[12] = { "TWELVE", "ONE", "TWO", "THREE", "FOUR", "FIVE",
+                                            "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "ELEVEN" };
+
+void drawClockWords(const WeatherData &w) {
+  struct tm t;
+  if (!clockNow(t)) {
+    printCentered("WAITING", 100, 3, C_DIM);
+    printCentered("FOR TIME", 132, 2, C_DIM);
+    return;
+  }
+  int m5 = ((t.tm_min + 2) / 5) * 5;                 // nearest five minutes
+  int hour = t.tm_hour;
+  if (m5 == 60) { m5 = 0; hour++; }
+  if (m5 > 30) hour++;
+  const char *phrases[12][2] = {
+    { "", "" }, { "FIVE", "PAST" }, { "TEN", "PAST" }, { "QUARTER", "PAST" }, { "TWENTY", "PAST" },
+    { "TWENTY FIVE", "PAST" }, { "HALF", "PAST" }, { "TWENTY FIVE", "TO" }, { "TWENTY", "TO" },
+    { "QUARTER", "TO" }, { "TEN", "TO" }, { "FIVE", "TO" } };
+  String lines[4];
+  uint16_t cols[4];
+  uint8_t sizes[4];
+  int n = 0;
+  lines[n] = "IT'S"; cols[n] = C_LABEL; sizes[n++] = 2;
+  if (m5 == 0) {
+    lines[n] = HOUR_WORDS[hour % 12]; cols[n] = C_WHITE; sizes[n++] = 3;
+    lines[n] = "O'CLOCK"; cols[n] = C_CYAN; sizes[n++] = 2;
+  } else {
+    lines[n] = phrases[m5 / 5][0]; cols[n] = C_CYAN; sizes[n++] = 2;
+    lines[n] = phrases[m5 / 5][1]; cols[n] = C_LABEL; sizes[n++] = 2;
+    lines[n] = HOUR_WORDS[hour % 12]; cols[n] = C_WHITE; sizes[n++] = 3;
+  }
+  int total = 0;
+  for (int i = 0; i < n; i++) total += sizes[i] * 8 + 8;
+  int y = 120 - total / 2;
+  for (int i = 0; i < n; i++) {
+    printCentered(lines[i], y, fitSize(lines[i], sizes[i], 200), cols[i]);
+    y += sizes[i] * 8 + 8;
+  }
+  // a dot per extra minute past the five, like classic word clocks
+  int extra = (t.tm_min - ((t.tm_min / 5) * 5));
+  for (int i = 0; i < 4; i++) gfx->fillCircle(102 + i * 12, 206, 3, i < extra ? C_PINK : MK_RGB(40, 46, 70));
+}
+
+void drawClockEyes(const WeatherData &w) {
+  struct tm t;
+  bool ok = clockNow(t);
+  float hourA = ok ? ((t.tm_hour % 12) + t.tm_min / 60.0f) * 30 : 0;
+  float minA  = ok ? t.tm_min * 6 + t.tm_sec * 0.1f : 0;
+  const int ey = 96, ex[2] = { 78, 162 };
+  float angles[2] = { hourA, minA };                 // left eye looks at the hour, right at the minute
+  for (int e = 0; e < 2; e++) {
+    gfx->fillCircle(ex[e], ey, 38, C_WHITE);
+    gfx->drawCircle(ex[e], ey, 38, C_CYAN);
+    float px = ex[e] + sinf(angles[e] * DEG_TO_RAD) * 19, py = ey - cosf(angles[e] * DEG_TO_RAD) * 19;
+    gfx->fillCircle(px, py, 15, MK_RGB(20, 30, 60));
+    gfx->fillCircle(px, py, 8, C_BLACK);
+    gfx->fillCircle(px - 5, py - 5, 4, C_WHITE);
+  }
+  if (blinking(millis(), 4500, 140)) {               // the occasional blink
+    gfx->fillRect(38, 56, 166, 80, C_BLACK);
+    closedEye(ex[0], ey);
+    closedEye(ex[1], ey);
+  }
+  if (ok) {
+    char hm[6];
+    strftime(hm, sizeof(hm), "%H:%M", &t);
+    printCentered(hm, 156, 3, C_CYAN);
+    printCentered("hours      minutes", 186, 1, C_LABEL);
+  } else {
+    printCentered("--:--", 156, 3, C_DIM);
+  }
+}
+
+void drawClockPhoto(const WeatherData &w) {
+  if (!photo.has()) {                                 // no photo yet: fall back to the classic face
+    drawClockClassic(w);
+    return;
+  }
+  photo.draw();
+  struct tm t;
+  if (clockNow(t)) {
+    char hm[6];
+    strftime(hm, sizeof(hm), "%H:%M", &t);
+    gfx->fillRoundRect(70, 172, 100, 36, 18, MK_RGB(10, 12, 24));
+    printCentered(hm, 179, 3, C_WHITE);
+  }
+}
+
+void drawClockFace(const WeatherData &w, int style) {
+  switch (style) {
+    case CLOCK_ANALOG: drawClockAnalog(w); break;
+    case CLOCK_ORBIT:  drawClockOrbit(w);  break;
+    case CLOCK_WORDS:  drawClockWords(w);  break;
+    case CLOCK_EYES:   drawClockEyes(w);   break;
+    case CLOCK_PHOTO:  drawClockPhoto(w);  break;
+    default:           drawClockClassic(w); break;
+  }
+}
+
+// ---------------------------------------------------------------------------
 //  Boot greeting:  local hello + name, with happy eyes and sparkles
 // ---------------------------------------------------------------------------
 uint8_t fitSize(const String &s, uint8_t preferred, int maxW) {
@@ -138,22 +326,19 @@ String timeOfDayLine() {
 }
 
 void drawGreeting(uint32_t t, const String &word, const String &name, const String &sub) {
-  float bob = -fabsf(sinf(t * 0.008f)) * 4;
-  happyEye(92, 58 + bob);
-  happyEye(148, 58 + bob);
-  blush(80, 92 + bob);
-  blush(160, 92 + bob);
-  sparkle(46, 70, 3 + (int)(fabsf(sinf(t * 0.006f)) * 6), C_GOLD);
-  sparkle(196, 62, 3 + (int)(fabsf(cosf(t * 0.005f)) * 6), C_GOLD);
-  sparkle(186, 178, 2 + (int)(fabsf(sinf(t * 0.007f + 1)) * 4), C_PINK);
+  // Message only - no eyes. Each line fades in and glides up a little, one after another.
+  auto fade = [&](int32_t startMs) { return constrain(((int32_t)t - startMs) / 450.0f, 0.0f, 1.0f); };
+  float k1 = fade(0), k2 = fade(350), k3 = fade(900);
+  bool hasName = name.length() > 0;
 
-  String line1 = name.length() ? word + "," : word + "!";
-  printCentered(line1, 112, fitSize(line1, 3, 200), C_CYAN);
-  if (name.length()) {
+  String line1 = hasName ? word + "," : word + "!";
+  int y1 = hasName ? 80 : 104;
+  printCentered(line1, y1 + (int)((1 - k1) * 10), fitSize(line1, 3, 200), scaled(70, 225, 255, k1));
+  if (hasName) {
     String line2 = name + "!";
-    printCentered(line2, 146, fitSize(line2, 3, 190), C_PINK);
+    printCentered(line2, 118 + (int)((1 - k2) * 10), fitSize(line2, 4, 196), scaled(255, 80, 140, k2));
   }
-  if (t > 600) printCentered(sub, 184, 1, C_LABEL);   // appears a moment later
+  if (k3 > 0) printCentered(sub, 172, 1, scaled(150, 156, 180, k3));
 }
 
 // ---------------------------------------------------------------------------

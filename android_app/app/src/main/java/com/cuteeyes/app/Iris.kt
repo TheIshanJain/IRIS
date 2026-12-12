@@ -1,5 +1,14 @@
 package com.cuteeyes.app
 
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Build
+import java.io.File
 import android.app.Notification
 import android.content.Context
 import android.content.SharedPreferences
@@ -26,7 +35,8 @@ import java.text.Normalizer
 
 // ============================================================ data
 
-enum class Stage { Disconnected, Connecting, NeedsPin, Ready }
+/** Asleep = IRIS is in its deep-sleep cycle; the app keeps showing its tabs with a "Wake IRIS" button. */
+enum class Stage { Disconnected, Connecting, NeedsPin, Ready, Asleep }
 
 data class DeviceStatus(
     val name: String, val firmware: String, val wifi: String, val ssid: String, val ip: String,
@@ -53,6 +63,8 @@ data class DeviceSettings(
     val shake: Boolean = true, val sens: Int = 5, val shakeRandom: Boolean = false,
     val name: String = "", val screenTimeout: Int = 300, val clockAfter: Int = 60,
     val eyeTheme: Int = 1, val notifyOn: Boolean = true, val notifySecs: Int = 8, val city: String = "",
+    val clockStyle: Int = 0, val aodOn: Boolean = false, val aodMode: Int = 0, val aodExpr: String = "Happy",
+    val aodEvery: Int = 30, val aodDim: Boolean = true, val sleepAfter: Int = 180, val hasPhoto: Boolean = false,
 ) {
     companion object {
         fun from(o: JSONObject) = DeviceSettings(
@@ -62,6 +74,10 @@ data class DeviceSettings(
             screenTimeout = o.optInt("screenTimeout", 300), clockAfter = o.optInt("clockAfter", 60),
             eyeTheme = o.optInt("eyeTheme", 1), notifyOn = o.optBoolean("notifyOn", true),
             notifySecs = o.optInt("notifySecs", 8), city = o.optString("city"),
+            clockStyle = o.optInt("clockStyle", 0), aodOn = o.optBoolean("aodOn"), aodMode = o.optInt("aodMode", 0),
+            aodExpr = o.optString("aodExpr", "Happy"), aodEvery = o.optInt("aodEvery", 30),
+            aodDim = o.optBoolean("aodDim", true), sleepAfter = o.optInt("sleepAfter", 180),
+            hasPhoto = o.optBoolean("hasPhoto"),
         )
     }
 }
@@ -123,6 +139,12 @@ object Iris {
     val expressions = MutableStateFlow<ExpressionCatalog?>(null)
     val logs = MutableStateFlow<List<String>>(emptyList())
     val fwProgress = MutableStateFlow<Float?>(null)
+    val photoProgress = MutableStateFlow<Float?>(null)
+    val photoPreview = MutableStateFlow<Bitmap?>(null)
+
+    /** True while the user pressed "Wake IRIS" and we're trying to catch its listening window. */
+    val waking = MutableStateFlow(false)
+    private var wakeUntil = 0L
 
     /** Short messages for the snackbar. */
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -152,11 +174,13 @@ object Iris {
             ble.link.collect { link ->
                 when (link) {
                     BleClient.Link.Disconnected -> onDisconnected()
-                    BleClient.Link.Connecting -> if (stage.value != Stage.Ready) stage.value = Stage.Connecting
+                    BleClient.Link.Connecting ->
+                        if (stage.value != Stage.Ready && stage.value != Stage.Asleep) stage.value = Stage.Connecting
                     BleClient.Link.Connected -> onLinkUp()
                 }
             }
         }
+        loadPhotoPreview()
         // Reconnect by itself if we were connected before (app reopened, phone woke up...)
         if (wantLink && lastDevice != null && tokenFor(lastDevice!!.first) != null) scheduleReconnect(0)
     }
@@ -245,7 +269,7 @@ object Iris {
         val token = tokenFor(ble.deviceAddress)
         if (token != null) {
             authWithToken = true
-            stage.value = Stage.Connecting
+            if (stage.value != Stage.Asleep) stage.value = Stage.Connecting
             send(JSONObject().put("cmd", "auth").put("token", token))
         } else {
             authWithToken = false
@@ -255,6 +279,18 @@ object Iris {
 
     private fun onDisconnected() {
         val wasReady = stage.value == Stage.Ready
+        if (stage.value == Stage.Asleep && wantLink && lastDevice != null) {
+            // IRIS is in its sleep cycle: keep the tabs, check in gently (or fast while waking)
+            fwProgress.value = null
+            photoProgress.value = null
+            val waking = this.waking.value && System.currentTimeMillis() < wakeUntil
+            if (!waking && this.waking.value) {
+                this.waking.value = false
+                say("IRIS didn't wake up - keep the phone close and try again, or press its BOOT button")
+            }
+            scheduleReconnect(if (waking) 1_500 else 120_000)
+            return
+        }
         stage.value = Stage.Disconnected
         status.value = null
         nearby.value = emptyList()
@@ -279,7 +315,7 @@ object Iris {
         reconnectJob = scope.launch {
             delay(afterMs)
             val d = lastDevice ?: return@launch
-            if (!ble.isBluetoothOn || stage.value != Stage.Disconnected) return@launch
+            if (!ble.isBluetoothOn || (stage.value != Stage.Disconnected && stage.value != Stage.Asleep)) return@launch
             reconnectAttempt++
             ble.connect(d.first, d.second)
         }
@@ -306,7 +342,15 @@ object Iris {
         }
         when (o.optString("type")) {
             "auth" -> {
-                if (o.optBoolean("ok")) {
+                if (o.optBoolean("ok") && o.optBoolean("asleep")) {
+                    // IRIS answered from its sleep cycle
+                    stage.value = Stage.Asleep
+                    if (waking.value) {
+                        send(cmd("wake"))
+                    } else {
+                        ble.disconnect()        // let it sleep; we'll check again later
+                    }
+                } else if (o.optBoolean("ok")) {
                     onReady(o.optString("token").takeIf { it.length == 32 })
                     if (!authWithToken) say(o.optString("msg"))
                 } else if (authWithToken) {
@@ -366,10 +410,19 @@ object Iris {
                 logSince = o.optLong("last", logSince)
                 if (add.isNotEmpty()) logs.value = (logs.value + add).takeLast(400)
             }
+            "sleeping" -> {
+                stage.value = Stage.Asleep
+                say(o.optString("msg", "IRIS went to sleep"))
+            }
             "ack" -> {
                 pendingAcks.remove(o.optString("cmd"))?.complete(o)
                 val cmd = o.optString("cmd")
-                if (cmd != "fw_begin" && cmd != "fw_end") o.optString("msg").takeIf { it.isNotEmpty() }?.let { say(it) }
+                if (cmd == "wake" && stage.value == Stage.Asleep) {
+                    waking.value = false
+                    stage.value = Stage.Disconnected     // IRIS restarts now; normal reconnect follows
+                    scheduleReconnect(4_000)
+                }
+                if (cmd != "fw_begin" && cmd != "fw_end" && !cmd.startsWith("photo_")) o.optString("msg").takeIf { it.isNotEmpty() }?.let { say(it) }
             }
             "error" -> {
                 val msg = o.optString("msg")
@@ -401,6 +454,23 @@ object Iris {
     fun refreshSaved() = send(cmd("list"))
     fun sendPin(pin: String) = send(cmd("auth").put("pin", pin))
     fun next() = send(cmd("next"))
+
+    /** Put IRIS into deep sleep right away. */
+    fun sleepNow() = send(cmd("sleep"))
+
+    /** Wake a sleeping IRIS: keep trying to catch one of its listening windows (every ~20 s). */
+    fun wake() {
+        if (stage.value == Stage.Ready) {
+            say("IRIS is already awake")
+            return
+        }
+        waking.value = true
+        wakeUntil = System.currentTimeMillis() + 90_000
+        if (stage.value != Stage.Asleep) stage.value = Stage.Asleep
+        wantLink = true
+        IrisService.start(appContext)
+        scheduleReconnect(0)
+    }
     fun greet() = send(cmd("greet"))
     fun checkForUpdate() = send(cmd("ota"))
     fun connectNetwork(ssid: String) = send(cmd("connect").put("ssid", ssid))
@@ -425,6 +495,13 @@ object Iris {
                 "notifyOn" -> s.copy(notifyOn = value as Boolean)
                 "notifySecs" -> s.copy(notifySecs = value as Int)
                 "city" -> s.copy(city = value as String)
+                "clockStyle" -> s.copy(clockStyle = value as Int)
+                "aodOn" -> s.copy(aodOn = value as Boolean)
+                "aodMode" -> s.copy(aodMode = value as Int)
+                "aodExpr" -> s.copy(aodExpr = value as String)
+                "aodEvery" -> s.copy(aodEvery = value as Int)
+                "aodDim" -> s.copy(aodDim = value as Boolean)
+                "sleepAfter" -> s.copy(sleepAfter = value as Int)
                 else -> s
             }
         }
@@ -509,6 +586,125 @@ object Iris {
             fwProgress.value = null
             say(done?.optString("msg") ?: "No answer after upload")
         }
+    }
+
+    // ------------------------------------------------------------ photo
+
+    private const val PHOTO_SIZE = 240
+
+    /** Crop the picked image to a square, shrink to 240x240 and send it to IRIS. */
+    fun uploadPhoto(uri: Uri) {
+        scope.launch {
+            if (stage.value != Stage.Ready) {
+                say("Connect to IRIS first")
+                return@launch
+            }
+            if (!ble.supportsFirmwareUpload) {
+                say("Update IRIS's firmware to use photos")
+                return@launch
+            }
+            val bmp = withContext(Dispatchers.Default) { loadSquare(uri) }
+            if (bmp == null) {
+                say("Couldn't open that picture")
+                return@launch
+            }
+            val bytes = withContext(Dispatchers.Default) { toRgb565(bmp) }
+            photoProgress.value = 0f
+            val begin = awaitAck("photo_begin", cmd("photo_begin").put("size", bytes.size), 10_000)
+            if (begin == null || !begin.optBoolean("ok")) {
+                photoProgress.value = null
+                say(begin?.optString("msg") ?: "IRIS didn't answer")
+                return@launch
+            }
+            val chunk = ble.chunkSize
+            var off = 0
+            while (off < bytes.size) {
+                val end = minOf(off + chunk, bytes.size)
+                if (!ble.sendFirmware(bytes.copyOfRange(off, end))) {
+                    photoProgress.value = null
+                    send(cmd("photo_abort"))
+                    say("Photo transfer interrupted - try again")
+                    return@launch
+                }
+                off = end
+                photoProgress.value = off.toFloat() / bytes.size
+            }
+            val done = awaitAck("photo_end", cmd("photo_end"), 15_000)
+            photoProgress.value = null
+            if (done?.optBoolean("ok") == true) {
+                savePhotoPreview(bmp)
+                photoPreview.value = bmp
+            }
+            say(done?.optString("msg") ?: "No answer from IRIS")
+        }
+    }
+
+    fun deletePhoto() {
+        send(cmd("photo_delete"))
+        photoPreview.value = null
+        File(appContext.filesDir, "photo_preview.png").delete()
+    }
+
+    private fun loadSquare(uri: Uri): Bitmap? = try {
+        val src: Bitmap = if (Build.VERSION.SDK_INT >= 28) {
+            // ImageDecoder also applies the photo's rotation (EXIF)
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(appContext.contentResolver, uri)) { dec, info, _ ->
+                dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val shortSide = minOf(info.size.width, info.size.height)
+                if (shortSide > 1200) dec.setTargetSampleSize(shortSide / 600)
+            }
+        } else {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+            val raw = appContext.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                ?: throw IllegalStateException("decode failed")
+            val rot = appContext.contentResolver.openInputStream(uri)?.use {
+                when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } ?: 0f
+            if (rot == 0f) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(rot) }, true)
+        }
+        val side = minOf(src.width, src.height)
+        val square = Bitmap.createBitmap(src, (src.width - side) / 2, (src.height - side) / 2, side, side)
+        val out = Bitmap.createBitmap(PHOTO_SIZE, PHOTO_SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(android.graphics.Color.BLACK)              // transparent parts -> black
+        canvas.drawBitmap(square, null, Rect(0, 0, PHOTO_SIZE, PHOTO_SIZE), Paint(Paint.FILTER_BITMAP_FLAG))
+        out
+    } catch (e: Exception) {
+        null
+    }
+
+    // RGB565, low byte first - the format the ESP32 draws directly
+    private fun toRgb565(bmp: Bitmap): ByteArray {
+        val px = IntArray(PHOTO_SIZE * PHOTO_SIZE)
+        bmp.getPixels(px, 0, PHOTO_SIZE, 0, 0, PHOTO_SIZE, PHOTO_SIZE)
+        val out = ByteArray(px.size * 2)
+        for (i in px.indices) {
+            val c = px[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val v = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b shr 3)
+            out[i * 2] = (v and 0xFF).toByte()
+            out[i * 2 + 1] = (v shr 8).toByte()
+        }
+        return out
+    }
+
+    private fun savePhotoPreview(bmp: Bitmap) {
+        try {
+            File(appContext.filesDir, "photo_preview.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadPhotoPreview() {
+        val f = File(appContext.filesDir, "photo_preview.png")
+        if (f.exists()) photoPreview.value = BitmapFactory.decodeFile(f.absolutePath)
     }
 
     // ------------------------------------------------------------ phone notifications

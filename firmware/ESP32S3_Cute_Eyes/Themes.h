@@ -773,6 +773,13 @@ public:
   }
 
   // Draw a named expression (status faces) without changing the current one
+  // Draw expression i (any theme) - used by the always-on display
+  void drawAt(int i, uint32_t t) {
+    if (i < 0 || i >= _n) return;
+    gfx->fillScreen(C_BLACK);
+    _items[i].draw(t);
+  }
+
   bool drawNamed(const char *n, uint32_t t) {
     int i = find(n);
     if (i < 0) return false;

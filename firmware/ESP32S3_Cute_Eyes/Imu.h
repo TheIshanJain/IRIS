@@ -1,8 +1,16 @@
 /*
- * Imu.h - minimal QMI8658 accelerometer driver + shake detector.
- * Waveshare ESP32-S3-LCD-1.28: I2C on SDA=GPIO6, SCL=GPIO7, address 0x6B (or 0x6A).
+ * Imu.h - QMI8658 6-axis sensor (accelerometer + gyroscope) and shake detection.
+ * Waveshare ESP32-S3-LCD-1.28: I2C SDA=GPIO6, SCL=GPIO7, address 0x6B (or 0x6A).
  *
- * Shake = several sharp acceleration peaks within a short window.
+ * v2.1 fixes "shaking does nothing":
+ *  - Same register setup as Waveshare's own QMI8658 demo for this board
+ *    (accelerometer AND gyroscope on, 1 kHz output data rate).
+ *  - Reads the sensor in its own background task at 100 Hz, so quick jolts are
+ *    never missed while the screen is busy drawing.
+ *  - Works out the sensor's byte order by itself at start-up (resting reading must be ~1 g).
+ *  - A shake = 3 sharp movements within 1.2 s, counted from the accelerometer
+ *    AND from the gyroscope (rotation is the most reliable sign of a hand shake).
+ *
  * Sensitivity 1 (needs a hard shake) .. 10 (a light shake is enough).
  */
 #pragma once
@@ -24,48 +32,27 @@ public:
       }
     }
     if (!_ok) {
-      Log.println("[IMU] QMI8658 not found on I2C (SDA 6 / SCL 7)");
+      Log.println("[IMU] QMI8658 not found on I2C (SDA 6 / SCL 7) - shake disabled");
       return false;
     }
-    write8(REG_RESET, 0xB0);      // soft reset
-    delay(20);
-    write8(REG_CTRL1, 0x40);      // address auto-increment, little endian
-    write8(REG_CTRL2, 0x25);      // accel +-8 g, ~250 Hz
-    write8(REG_CTRL7, 0x01);      // accelerometer on, gyro off
-    delay(20);
-    update();
-    Log.printf("[IMU] QMI8658 at 0x%02X, resting |a| = %.2f g\n", _addr, _mag);
+    write8(REG_RESET, 0xB0);       // soft reset
+    delay(30);
+    write8(REG_CTRL1, 0x60);       // auto address increment (as in Waveshare's demo)
+    write8(REG_CTRL2, 0x23);       // accelerometer: +-8 g, 1000 Hz
+    write8(REG_CTRL3, 0x53);       // gyroscope: +-512 dps, 1000 Hz
+    write8(REG_CTRL5, 0x00);       // no low-pass filter
+    write8(REG_CTRL7, 0x03);       // accelerometer + gyroscope ON
+    delay(50);
+    detectByteOrder();
+    xTaskCreatePinnedToCore(taskEntry, "imu", 4096, this, 2, nullptr, 0);
     return true;
   }
 
-  // Call often (every loop). Returns true once when a shake is detected.
+  // Called from the main loop: true once for every detected shake
   bool update() {
     if (!_ok) return false;
-    uint8_t b[6];
-    if (!readBytes(REG_AX_L, b, 6)) return false;
-    ax = (int16_t)(b[0] | (b[1] << 8)) / 4096.0f;   // 4096 LSB/g at +-8 g
-    ay = (int16_t)(b[2] | (b[3] << 8)) / 4096.0f;
-    az = (int16_t)(b[4] | (b[5] << 8)) / 4096.0f;
-    _mag = sqrtf(ax * ax + ay * ay + az * az);
-
-    if (!enabled) return false;
-
-    uint32_t now = millis();
-    float dyn = fabsf(_mag - 1.0f);                  // remove gravity
-    float thr = 2.4f - sensitivity * 0.18f;          // 1 -> 2.2 g, 10 -> 0.6 g
-
-    if (now - _windowStart > 800) {                  // peaks must happen within 0.8 s
-      _peaks = 0;
-      _windowStart = now;
-    }
-    bool above = dyn > thr;
-    if (above && !_wasAbove) _peaks++;               // count rising edges only
-    _wasAbove = above;
-
-    if (_peaks >= 3 && now - _lastShake > 1200) {    // 1.2 s cooldown
-      _lastShake = now;
-      _peaks = 0;
-      shakeCount++;
+    if (_pending) {
+      _pending = false;
       return true;
     }
     return false;
@@ -73,19 +60,93 @@ public:
 
   bool ok() const { return _ok; }
   float magnitude() const { return _mag; }
+  float gyroDps() const { return _gyro; }
+  const char *byteOrder() const { return _bigEndian ? "big-endian" : "little-endian"; }
 
-  float ax = 0, ay = 0, az = 0;
+  volatile float ax = 0, ay = 0, az = 0;
   bool enabled = true;
   int sensitivity = 5;
-  uint32_t shakeCount = 0;
+  volatile uint32_t shakeCount = 0;
+  volatile uint32_t peakCount = 0;     // every single jolt (handy for testing in Developer)
 
 private:
   static constexpr uint8_t REG_WHO_AM_I = 0x00;
   static constexpr uint8_t REG_CTRL1    = 0x02;
   static constexpr uint8_t REG_CTRL2    = 0x03;
+  static constexpr uint8_t REG_CTRL3    = 0x04;
+  static constexpr uint8_t REG_CTRL5    = 0x06;
   static constexpr uint8_t REG_CTRL7    = 0x08;
-  static constexpr uint8_t REG_AX_L     = 0x35;
+  static constexpr uint8_t REG_AX_L     = 0x35;   // AX, AY, AZ, GX, GY, GZ (12 bytes)
   static constexpr uint8_t REG_RESET    = 0x60;
+
+  static constexpr float ACC_LSB_PER_G   = 4096.0f;   // +-8 g
+  static constexpr float GYR_LSB_PER_DPS = 64.0f;     // +-512 dps
+
+  static void taskEntry(void *p) { static_cast<Imu *>(p)->run(); }
+
+  int16_t word(const uint8_t *b) const {
+    return _bigEndian ? (int16_t)((b[0] << 8) | b[1]) : (int16_t)(b[0] | (b[1] << 8));
+  }
+
+  // The resting reading must be about 1 g; pick the byte order that gives that
+  void detectByteOrder() {
+    float le = 0, be = 0;
+    int n = 0;
+    for (int i = 0; i < 10; i++) {
+      uint8_t b[6];
+      if (readBytes(REG_AX_L, b, 6)) {
+        for (int pass = 0; pass < 2; pass++) {
+          _bigEndian = pass == 1;
+          float x = word(b) / ACC_LSB_PER_G, y = word(b + 2) / ACC_LSB_PER_G, z = word(b + 4) / ACC_LSB_PER_G;
+          float m = sqrtf(x * x + y * y + z * z);
+          (pass ? be : le) += fabsf(m - 1.0f);
+        }
+        n++;
+      }
+      delay(10);
+    }
+    _bigEndian = n && be < le;
+    Log.printf("[IMU] QMI8658 at 0x%02X, %s data (error LE %.2f / BE %.2f)\n", _addr, byteOrder(),
+               n ? le / n : -1, n ? be / n : -1);
+  }
+
+  void run() {
+    const TickType_t period = pdMS_TO_TICKS(10);    // 100 Hz
+    TickType_t last = xTaskGetTickCount();
+    for (;;) {
+      vTaskDelayUntil(&last, period);
+      uint8_t b[12];
+      if (!readBytes(REG_AX_L, b, 12)) continue;
+      float x = word(b) / ACC_LSB_PER_G, y = word(b + 2) / ACC_LSB_PER_G, z = word(b + 4) / ACC_LSB_PER_G;
+      float gx = word(b + 6) / GYR_LSB_PER_DPS, gy = word(b + 8) / GYR_LSB_PER_DPS, gz = word(b + 10) / GYR_LSB_PER_DPS;
+      ax = x; ay = y; az = z;
+      _mag  = sqrtf(x * x + y * y + z * z);
+      _gyro = sqrtf(gx * gx + gy * gy + gz * gz);
+      if (enabled) detect(millis());
+    }
+  }
+
+  void detect(uint32_t now) {
+    int s = constrain(sensitivity, 1, 10);
+    float accThr = 1.6f - s * 0.11f;         // extra g beyond gravity: 1 -> 1.49 g, 5 -> 1.05 g, 10 -> 0.5 g
+    float gyrThr = 520.0f - s * 38.0f;       // rotation: 1 -> 482 dps, 5 -> 330 dps, 10 -> 140 dps
+    bool above = fabsf(_mag - 1.0f) > accThr || _gyro > gyrThr;
+
+    if (above && !_wasAbove && now - _lastPeak > 70) {   // a new jolt (rising edge, debounced)
+      _lastPeak = now;
+      peakCount = peakCount + 1;
+      _peaks[_head] = now;
+      _head = (_head + 1) % 3;
+      uint32_t oldest = _peaks[_head];                     // the 3rd-last jolt
+      if (oldest && now - oldest < 1200 && now - _lastShake > 1000) {
+        _lastShake = now;
+        shakeCount = shakeCount + 1;
+        _pending = true;
+        _peaks[0] = _peaks[1] = _peaks[2] = 0;
+      }
+    }
+    _wasAbove = above;
+  }
 
   uint8_t read8(uint8_t reg) {
     uint8_t v = 0xFF;
@@ -97,7 +158,7 @@ private:
     Wire.beginTransmission(_addr);
     Wire.write(reg);
     if (Wire.endTransmission(false) != 0) return false;
-    if (Wire.requestFrom(_addr, n) != n) return false;
+    if (Wire.requestFrom((uint16_t)_addr, (size_t)n) != n) return false;
     for (uint8_t i = 0; i < n; i++) buf[i] = Wire.read();
     return true;
   }
@@ -109,11 +170,13 @@ private:
     Wire.endTransmission();
   }
 
-  uint8_t  _addr = 0x6B;
-  bool     _ok = false;
-  float    _mag = 1.0f;
-  int      _peaks = 0;
-  bool     _wasAbove = false;
-  uint32_t _windowStart = 0;
-  uint32_t _lastShake = 0;
+  uint8_t           _addr = 0x6B;
+  bool              _ok = false;
+  bool              _bigEndian = false;
+  volatile float    _mag = 1.0f, _gyro = 0;
+  volatile bool     _pending = false;
+  bool              _wasAbove = false;
+  uint32_t          _peaks[3] = { 0, 0, 0 };
+  int               _head = 0;
+  uint32_t          _lastPeak = 0, _lastShake = 0;
 };

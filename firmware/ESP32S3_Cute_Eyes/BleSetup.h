@@ -4,7 +4,7 @@
  * Characteristics:
  *   RX  (app -> device, write)   JSON commands, one per line ('\n' terminated)
  *   TX  (device -> app, notify)  JSON messages, one per line ('\n' terminated)
- *   FW  (app -> device, write)   raw firmware bytes during a developer upload
+ *   FW  (app -> device, write)   raw data: firmware (developer) or the user's photo
  * Messages longer than one BLE packet are split into chunks and re-joined at the newline.
  *
  * Security:
@@ -236,8 +236,9 @@ private:
     }
   }
 
+  // Raw data channel: firmware (developer only, checked in the sketch) and the user's photo
   void handleFw(BLECharacteristic *c) {
-    if (!isDev() || !onFirmwareData) return;
+    if (!isAuthed() || !onFirmwareData) return;
     String v = c->getValue();
     if (v.length()) onFirmwareData((const uint8_t *)v.c_str(), v.length());
   }

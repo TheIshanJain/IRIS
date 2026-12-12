@@ -156,7 +156,8 @@ fun HomeScreen() {
                     Chip(
                         when (st.screen) {
                             "clock" -> "🕑 Clock"
-                            "off" -> "😴 Asleep"
+                            "aod" -> "🌙 Always-on"
+                            "off" -> "💤 Screen off"
                             else -> "👀 Awake"
                         }
                     )
@@ -240,59 +241,5 @@ fun EyesScreen() {
             item { Text("Loading eye styles...", color = th.dim) }
         }
 
-        // ---- greeting by name
-        item { SectionTitle("Greeting") }
-        item {
-            IrisCard {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(th.radius, th.radius, th.radius, 6.dp))
-                        .background(Brush.linearGradient(listOf(th.accent.copy(alpha = 0.18f), th.accent2.copy(alpha = 0.18f))))
-                        .padding(16.dp),
-                ) {
-                    Text(
-                        buildAnnotatedString {
-                            append(info?.greet ?: "Hello")
-                            if (name.isNotEmpty()) {
-                                append(", ")
-                                withStyle(SpanStyle(color = th.accent2)) { append(name) }
-                            }
-                            append("! 👋")
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Text("Your name", fontWeight = FontWeight.SemiBold)
-                Text("IRIS greets you by name every time it wakes up. English letters only.", color = th.dim, fontSize = 12.sp)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { nameField = it.take(16) },
-                    singleLine = true,
-                    placeholder = { Text("Your name", color = th.dim) },
-                    shape = RoundedCornerShape(th.radius.coerceAtMost(16.dp)),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = th.accent, unfocusedBorderColor = th.dim.copy(alpha = 0.5f), cursorColor = th.accent),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PrimaryButton("Save", Modifier.weight(1f)) {
-                        Iris.set("name", name.trim())
-                        nameField = null
-                        Iris.say("Saved")
-                    }
-                    SoftButton("👋 Say hello", Modifier.weight(1f)) { Iris.greet() }
-                }
-                info?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        if (it.haveLoc) "Greeting picked for ${it.location}" else "Location unknown yet - IRIS says Hello",
-                        color = th.dim,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-        }
     }
 }

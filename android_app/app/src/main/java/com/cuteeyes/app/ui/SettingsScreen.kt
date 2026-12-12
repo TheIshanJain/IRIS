@@ -120,6 +120,10 @@ fun SettingsScreen() {
         }
 
         // ------------------------------------------------ notifications
+        // ------------------------------------------------ greeting (moved here from the Eyes tab)
+        item { SectionTitle("Greeting") }
+        item { GreetingCard() }
+
         item { SectionTitle("Notifications on IRIS") }
         item {
             IrisCard {
@@ -179,6 +183,10 @@ fun SettingsScreen() {
             }
         }
 
+        item { ClockStyleCard(cur) }
+        item { AlwaysOnCard(cur) }
+        item { PhotoCard(cur) }
+
         // ------------------------------------------------ shake
         item { SectionTitle("Shake") }
         item {
@@ -220,6 +228,10 @@ fun SettingsScreen() {
         }
 
         // ------------------------------------------------ background
+        // ------------------------------------------------ power
+        item { SectionTitle("Power & sleep") }
+        item { PowerCard(cur) }
+
         item { SectionTitle("Stay connected") }
         item {
             IrisCard {

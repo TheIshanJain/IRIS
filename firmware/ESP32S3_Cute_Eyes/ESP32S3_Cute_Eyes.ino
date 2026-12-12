@@ -32,6 +32,8 @@
 #include <Update.h>
 #include <Preferences.h>
 #include <esp_system.h>
+#include <esp_sleep.h>
+#include <driver/gpio.h>
 #include <vector>
 #include <algorithm>
 
@@ -93,6 +95,13 @@ struct Settings {
   int  eyeTheme      = THEME_DEFAULT;   // the one selected eye theme
   bool notifyOn      = true; // show phone notifications
   int  notifySecs    = 8;    // how long each notification stays on screen
+  int  clockStyle    = 0;    // Classic, Analog, Orbit, Words, Eye Clock, Photo
+  bool aodOn         = false;// always-on display
+  int  aodMode       = 0;    // 0 one expression, 1 auto-change, 2 clock, 3 my photo
+  String aodExpr     = "Happy";
+  int  aodEvery      = 30;   // seconds between changes (auto-change mode)
+  bool aodDim        = true; // dim the screen while showing the always-on display
+  int  sleepAfter    = 180;  // minutes without activity -> deep sleep (0 = never)
 } settings;
 
 void loadSettings() {
@@ -117,6 +126,13 @@ void loadSettings() {
       if ((m & (1 << t)) && THEME_SELECTABLE(t)) { settings.eyeTheme = t; break; }
   }
   if (!THEME_SELECTABLE(settings.eyeTheme)) settings.eyeTheme = THEME_DEFAULT;
+  settings.clockStyle = constrain(p.getInt("clkStyle", settings.clockStyle), 0, 5);
+  settings.aodOn      = p.getBool("aodOn", settings.aodOn);
+  settings.aodMode    = constrain(p.getInt("aodMode", settings.aodMode), 0, 3);
+  settings.aodExpr    = p.getString("aodExpr", settings.aodExpr);
+  settings.aodEvery   = p.getInt("aodEvery", settings.aodEvery);
+  settings.aodDim     = p.getBool("aodDim", settings.aodDim);
+  settings.sleepAfter = p.getInt("sleepMin", settings.sleepAfter);
   p.end();
 }
 
@@ -135,6 +151,13 @@ void saveSettings() {
   p.putInt("eyeTheme", settings.eyeTheme);
   p.putBool("notifyOn", settings.notifyOn);
   p.putInt("notifySecs", settings.notifySecs);
+  p.putInt("clkStyle", settings.clockStyle);
+  p.putBool("aodOn", settings.aodOn);
+  p.putInt("aodMode", settings.aodMode);
+  p.putString("aodExpr", settings.aodExpr);
+  p.putInt("aodEvery", settings.aodEvery);
+  p.putBool("aodDim", settings.aodDim);
+  p.putInt("sleepMin", settings.sleepAfter);
   p.end();
 }
 
@@ -146,8 +169,17 @@ uint32_t lastActivity = 0;
 bool     screenOff    = false;
 
 // Shake, app commands, notifications and the BOOT button all count as activity
+// Deep sleep counts hours without any "life": notifications, app commands,
+// new Bluetooth / Wi-Fi connections, shakes, button presses.
+uint32_t lastLifeSign = 0;
+void lifeSign() { lastLifeSign = millis(); }
+
+bool aodDimmed = false;                       // backlight dimmed for the always-on display
+int  aodDimLevel() { return max(10, settings.brightness * 30 / 100); }
+
 void markActivity() {
   lastActivity = millis();
+  lifeSign();
   if (screenOff) {
     screenOff = false;
     analogWrite(LCD_BL, settings.brightness);
@@ -157,6 +189,10 @@ void markActivity() {
 
 Face currentFace() {
   uint32_t idle = millis() - lastActivity;
+  if (settings.aodOn) {                        // always-on display: never turns off
+    uint32_t after = (uint32_t)(settings.clockAfter > 0 ? settings.clockAfter : 30) * 1000UL;
+    return idle >= after ? Face::Aod : Face::Eyes;
+  }
   if (settings.screenTimeout > 0 && idle >= (uint32_t)settings.screenTimeout * 1000UL) return Face::Off;
   // clock only once the time is known - without Wi-Fi the eyes just keep going
   if (settings.clockAfter > 0 && idle >= (uint32_t)settings.clockAfter * 1000UL && timeValid()) return Face::Clock;
@@ -164,7 +200,7 @@ Face currentFace() {
 }
 
 void applySettings() {
-  if (!screenOff) analogWrite(LCD_BL, settings.brightness);
+  if (!screenOff) analogWrite(LCD_BL, aodDimmed ? aodDimLevel() : settings.brightness);
   autoCycle       = settings.autoCycle;     // Eyes.h global
   imu.enabled     = true;                   // always detect shakes (they also wake the screen);
                                             // settings.shake decides if they change the expression
@@ -276,6 +312,7 @@ void flashStatus(const char *name) {
 //         GREETING + WI-FI BANNER + CLOCK + NOTIFICATION FACES
 // =====================================================================
 
+#include "Photo.h"         // the user's own photo (clock style / always-on)
 #include "Faces.h"
 #include "Notify.h"
 
@@ -339,6 +376,10 @@ uint32_t        rebootAt = 0;
 
 // Runs in the Bluetooth task for every chunk the app writes
 void onFirmwareChunk(const uint8_t *data, size_t len) {
+  if (photo.active()) {                       // the user's photo
+    photo.chunk(data, len);
+    return;
+  }
   if (!fwActive || fwFailed) return;
   if (Update.write((uint8_t *)data, len) != len) {
     fwFailed = true;
@@ -367,7 +408,8 @@ const char *wifiStateName() {
 
 const char *screenName() {
   if (screenOff) return "off";
-  return currentFace() == Face::Clock ? "clock" : "eyes";
+  Face f = currentFace();
+  return f == Face::Clock ? "clock" : f == Face::Aod ? "aod" : "eyes";
 }
 
 void sendStatus() {
@@ -419,6 +461,14 @@ void sendSettings() {
   d["notifyOn"]      = settings.notifyOn;
   d["notifySecs"]    = settings.notifySecs;
   d["city"]          = weather.manualCity();
+  d["clockStyle"]    = settings.clockStyle;
+  d["aodOn"]         = settings.aodOn;
+  d["aodMode"]       = settings.aodMode;
+  d["aodExpr"]       = settings.aodExpr;
+  d["aodEvery"]      = settings.aodEvery;
+  d["aodDim"]        = settings.aodDim;
+  d["sleepAfter"]    = settings.sleepAfter;
+  d["hasPhoto"]      = photo.has();
   ble.send(d);
 }
 
@@ -571,6 +621,9 @@ void sendDevStatus() {
   d["az"]       = imu.az;
   d["g"]        = imu.magnitude();
   d["shakes"]   = imu.shakeCount;
+  d["peaks"]    = imu.peakCount;
+  d["gyro"]     = imu.gyroDps();
+  d["imuOrder"] = imu.byteOrder();
   d["bat"]      = batt.percent();
   d["batV"]     = batt.volts();
   d["batState"] = batt.stateName();
@@ -626,6 +679,105 @@ void sendLog(uint32_t since) {
 }
 
 // =====================================================================
+//                     DEEP SLEEP (with a Bluetooth "sleep cycle")
+// =====================================================================
+// True deep sleep switches the radio off, so a phone could never reach IRIS.
+// Instead IRIS sleeps deeply and wakes every SLEEP_BEACON_INTERVAL_S seconds for
+// SLEEP_BEACON_WINDOW_MS, listening for a paired phone. If the app sends "wake",
+// IRIS starts up normally; otherwise it goes straight back to sleep.
+// The BOOT button also wakes it.
+
+RTC_DATA_ATTR bool rtcSleeping = false;      // survives deep sleep
+
+void holdBacklightOff() {
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_BL, LOW);
+  gpio_hold_en((gpio_num_t)LCD_BL);           // keep the backlight off while asleep
+  gpio_deep_sleep_hold_en();
+}
+
+void enterDeepSleep(bool displayReady) {
+  rtcSleeping = true;
+  if (displayReady) {
+    gfx->fillScreen(C_BLACK);
+    gfx->flush();
+    panel->displayOff();                      // the screen's own sleep mode
+  }
+  analogWrite(LCD_BL, 0);
+  holdBacklightOff();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  Serial.flush();
+  esp_sleep_enable_timer_wakeup((uint64_t)SLEEP_BEACON_INTERVAL_S * 1000000ULL);
+  esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);    // BOOT button
+  esp_deep_sleep_start();
+  for (;;) {}
+}
+
+// "Going to sleep" message, tell the app, then sleep
+void goToSleep(const char *why) {
+  Log.printf("[Sleep] Going to deep sleep (%s)\n", why);
+  JsonDocument d;
+  d["type"] = "sleeping";
+  d["msg"]  = "IRIS went to sleep to save battery";
+  ble.send(d);
+  if (screenOff) {
+    screenOff = false;
+  }
+  analogWrite(LCD_BL, settings.brightness);
+  int sleepy = eyesEngine.find("Sleepy");
+  uint32_t t0 = millis();
+  while (millis() - t0 < 3000) {
+    if (sleepy >= 0) eyesEngine.drawAt(sleepy, millis() - t0);
+    else gfx->fillScreen(C_BLACK);
+    printCentered("Going to sleep...", 196, 1, C_LABEL);
+    gfx->flush();
+    delay(20);
+  }
+  delay(200);
+  enterDeepSleep(true);
+}
+
+// One short listening window during the sleep cycle. Returns only if the app asked to wake.
+void sleepBeaconWindow() {
+  ble.begin(deviceName);
+  uint32_t until = millis() + SLEEP_BEACON_WINDOW_MS;
+  bool extended = false, wake = false;
+  while ((int32_t)(millis() - until) < 0 && !wake) {
+    ble.loop();
+    if (ble.isConnected() && !extended) {     // a phone found us: give it time to log in
+      extended = true;
+      until = millis() + 8000;
+    }
+    JsonDocument in;
+    while (ble.poll(in)) {
+      String cmd = in["cmd"] | "";
+      JsonDocument d;
+      if (cmd == "auth") {
+        bool ok = ble.checkToken(in["token"] | "");
+        d["type"]   = "auth";
+        d["ok"]     = ok;
+        d["asleep"] = true;
+        d["msg"]    = ok ? "IRIS is asleep" : "Pair again with the code";
+        ble.send(d);
+      } else if (cmd == "wake" && ble.isAuthed()) {
+        d["type"] = "ack";
+        d["cmd"]  = "wake";
+        d["ok"]   = true;
+        d["msg"]  = "Waking up...";
+        ble.send(d);
+        wake = true;
+      }
+    }
+    delay(10);
+  }
+  if (!wake) enterDeepSleep(false);
+  delay(300);
+  rtcSleeping = false;
+  ESP.restart();                              // start up normally
+}
+
+// =====================================================================
 //                       COMMANDS FROM THE APP
 // =====================================================================
 
@@ -656,6 +808,14 @@ void applySetCommand(JsonDocument &in) {
     }
   }
   if (in["city"].is<const char *>()) weather.setManualCity(in["city"].as<String>());
+  if (in["clockStyle"].is<int>())    settings.clockStyle = constrain(in["clockStyle"].as<int>(), 0, 5);
+  if (in["aodOn"].is<bool>())        settings.aodOn      = in["aodOn"].as<bool>();
+  if (in["aodMode"].is<int>())       settings.aodMode    = constrain(in["aodMode"].as<int>(), 0, 3);
+  if (in["aodExpr"].is<const char *>() && eyesEngine.find(in["aodExpr"].as<const char *>()) >= 0)
+    settings.aodExpr = in["aodExpr"].as<String>();
+  if (in["aodEvery"].is<int>())      settings.aodEvery   = constrain(in["aodEvery"].as<int>(), 5, 3600);
+  if (in["aodDim"].is<bool>())       settings.aodDim     = in["aodDim"].as<bool>();
+  if (in["sleepAfter"].is<int>())    settings.sleepAfter = constrain(in["sleepAfter"].as<int>(), 0, 24 * 60);
   applySettings();
   saveSettings();
   if (themeChanged) {
@@ -723,8 +883,15 @@ bool isDevCommand(const String &cmd) {
 }
 
 void handleCommand(JsonDocument &in) {
-  markActivity();
   String cmd = in["cmd"] | "";
+  // Read-only questions the app asks in the background don't count as activity,
+  // so the clock / always-on display / deep sleep still happen while the app is open.
+  static const char *const passive[] = { "status", "info", "list", "get_settings", "themes",
+                                         "log", "dev_status", "expressions", "has_icon", "auth" };
+  bool isPassive = false;
+  for (const char *p : passive)
+    if (cmd == p) isPassive = true;
+  if (!isPassive) markActivity();
 
   // ---------------- pairing ----------------
   if (cmd == "auth") {
@@ -797,6 +964,28 @@ void handleCommand(JsonDocument &in) {
   } else if (cmd == "next") {
     eyesEngine.next();
     sendStatus();
+  } else if (cmd == "photo_begin") {
+    if (fwActive) return sendAck("photo_begin", false, "Busy with a firmware upload");
+    bool ok = photo.beginUpload(in["size"] | 0);
+    sendAck("photo_begin", ok, ok ? String("Ready") : String("IRIS can't take a photo right now"));
+  } else if (cmd == "photo_end") {
+    bool ok = photo.endUpload();
+    sendAck("photo_end", ok, ok ? String("Photo saved on IRIS") : String("Photo transfer failed - try again"));
+    if (ok && settings.clockStyle != CLOCK_PHOTO && !settings.aodOn) markActivity();
+    sendSettings();
+  } else if (cmd == "photo_abort") {
+    photo.abortUpload();
+    sendAck("photo_abort", true, "Photo cancelled");
+  } else if (cmd == "photo_delete") {
+    photo.remove();
+    sendAck("photo_delete", true, "Photo removed");
+    sendSettings();
+  } else if (cmd == "sleep") {
+    sendAck("sleep", true, "IRIS is going to sleep");
+    delay(100);
+    goToSleep("asked by the app");
+  } else if (cmd == "wake") {
+    sendAck("wake", true, "IRIS is already awake");
   } else if (cmd == "greet") {
     startGreeting();
     sendAck("greet", true, "Hello!");
@@ -880,10 +1069,67 @@ void onShake() {
 //                            SETUP / LOOP
 // =====================================================================
 
+// =====================================================================
+//                      ALWAYS-ON DISPLAY (AOD)
+// =====================================================================
+void drawAlwaysOn(uint32_t now) {
+  static int      cycleIdx = -1;
+  static uint32_t cycleAt = 0;
+  switch (settings.aodMode) {
+    case 1: {                                  // auto-change within the chosen eye style
+      if (cycleIdx < 0 || !eyesEngine.enabled(cycleIdx) || now - cycleAt > (uint32_t)settings.aodEvery * 1000UL) {
+        cycleIdx = eyesEngine.nextIndex(cycleIdx < 0 ? eyesEngine.current : cycleIdx);
+        cycleAt = now;
+      }
+      eyesEngine.drawAt(cycleIdx, now - cycleAt);
+      break;
+    }
+    case 2: {                                  // clock (in the chosen clock style)
+      WeatherData w = weather.snapshot();
+      gfx->fillScreen(C_BLACK);
+      drawClockFace(w, settings.clockStyle);
+      break;
+    }
+    case 3:                                    // my photo
+      if (photo.has()) {
+        photo.draw();
+        break;
+      }
+      // no photo yet: fall through to one expression
+    default: {                                 // one expression, all the time
+      int i = eyesEngine.find(settings.aodExpr.c_str());
+      eyesEngine.drawAt(i >= 0 ? i : eyesEngine.current, now);
+      break;
+    }
+  }
+}
+
+// Unique name from the chip MAC, e.g. IRIS-3F2A
+String makeDeviceName() {
+  uint64_t mac = ESP.getEfuseMac();
+  char suffix[5];
+  snprintf(suffix, sizeof(suffix), "%02X%02X", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
+  return String(BLE_NAME_PREFIX) + "-" + suffix;
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.setTimeout(20);
   pinMode(BOOT_BTN, INPUT_PULLUP);
+
+  // ---- waking from deep sleep? ----
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_BL, LOW);                 // keep the screen dark until we know
+  gpio_hold_dis((gpio_num_t)LCD_BL);
+  gpio_deep_sleep_hold_dis();
+  if (rtcSleeping) {
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) {
+      deviceName = makeDeviceName();
+      sleepBeaconWindow();                   // back to sleep unless the app said "wake"
+    }
+    rtcSleeping = false;                     // BOOT button: normal start
+    Log.println("[Sleep] Woke up");
+  }
 
   if (!gfx->begin(80000000)) Log.println("Canvas init failed (enable PSRAM?)");
   randomSeed(esp_random());
@@ -891,11 +1137,7 @@ void setup() {
   loadSettings();
   applySettings();                 // backlight on at saved brightness
 
-  // Unique name from the chip MAC, e.g. IRIS-3F2A
-  uint64_t mac = ESP.getEfuseMac();
-  char suffix[5];
-  snprintf(suffix, sizeof(suffix), "%02X%02X", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
-  deviceName = String(BLE_NAME_PREFIX) + "-" + suffix;
+  deviceName = makeDeviceName();
   Log.printf("\n%s  firmware v%s\n", deviceName.c_str(), FW_VERSION);
 
   // ---- Wi-Fi ----
@@ -923,6 +1165,7 @@ void setup() {
   // ---- Sensors ----
   imu.begin();
   batt.begin();
+  photo.begin();
   applySettings();
 
   // ---- Bluetooth ----
@@ -965,6 +1208,11 @@ void loop() {
   if (digitalRead(BOOT_BTN) == LOW) markActivity();
   wifi.loop();
   ble.loop();
+  static bool wasConnected = false;            // a new Bluetooth connection = a sign of life
+  if (ble.isConnected() != wasConnected) {
+    wasConnected = ble.isConnected();
+    if (wasConnected) lifeSign();
+  }
 
   JsonDocument cmd;
   while (ble.poll(cmd)) handleCommand(cmd);
@@ -1027,9 +1275,15 @@ void loop() {
     sendStatus();
   }
 
+  // ---- deep sleep after hours without activity (never with the always-on display) ----
+  if (settings.sleepAfter > 0 && !settings.aodOn && !fwActive && !photo.active() &&
+      now - lastLifeSign > (uint32_t)settings.sleepAfter * 60000UL) {
+    goToSleep("no activity");
+  }
+
   bool pinScreen = ble.showPin();
   if (pinScreen) markActivity();
-  if (fwActive) markActivity();
+  if (fwActive || photo.active()) markActivity();
   bool greeting = (int32_t)(now - greetUntil) < 0;
   bool banner   = (int32_t)(now - bannerStart) >= 0 && (int32_t)(now - bannerUntil) < 0;
   notifications.setDurationHint(settings.notifySecs * 1000UL);
@@ -1045,6 +1299,13 @@ void loop() {
     else if (face != Face::Eyes) Log.println("[IMU] Shake -> wake");
     markActivity();
     face = Face::Eyes;
+  }
+
+  // ---- dim the backlight while the always-on display shows ----
+  bool wantDim = face == Face::Aod && settings.aodDim && !greeting && !banner && !pinScreen && !notif && !status;
+  if (wantDim != aodDimmed && !screenOff) {
+    aodDimmed = wantDim;
+    analogWrite(LCD_BL, aodDimmed ? aodDimLevel() : settings.brightness);
   }
 
   // ---- screen off after the timeout ----
@@ -1063,6 +1324,13 @@ void loop() {
     drawOtaProgress(fwSize ? (int)((uint64_t)fwGot * 100 / fwSize) : 0);   // flushes itself
     delay(30);
     return;
+  } else if (photo.active()) {
+    int pct = photo.percent();
+    gfx->fillScreen(C_BLACK);
+    gfx->fillArc(MID_X, 120, 110, 98, 0, 360, C_TRACK);
+    if (pct > 0) gfx->fillArc(MID_X, 120, 110, 98, 270, 270 + pct * 3.6f, C_PINK);
+    printCentered("New photo", 84, 2, C_PINK);
+    printCentered(String(pct) + "%", 112, 3, C_WHITE);
   } else if (pinScreen) {
     drawPinScreen();
   } else if (notif) {
@@ -1079,7 +1347,9 @@ void loop() {
   } else if (face == Face::Clock) {
     WeatherData w = weather.snapshot();
     gfx->fillScreen(C_BLACK);
-    drawClockFace(w);
+    drawClockFace(w, settings.clockStyle);
+  } else if (face == Face::Aod) {
+    drawAlwaysOn(now);
   } else {
     eyesEngine.tick();
     if (millis() < toastUntil)  drawToast();
