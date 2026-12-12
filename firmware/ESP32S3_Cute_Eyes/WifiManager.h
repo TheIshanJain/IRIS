@@ -6,6 +6,8 @@
  *    then the others (most recently added first). Passwords are kept in flash.
  *  - If the current network drops, it cycles through the saved ones.
  *  - Async scans for the web UI / mobile app "nearby networks" list.
+ *  - Can be switched off completely (setEnabled(false)) to save battery; the phone
+ *    app then supplies the time and weather over Bluetooth.
  */
 #pragma once
 
@@ -24,19 +26,45 @@ struct SavedNet {
 
 class WifiManager {
 public:
-  enum class Link { NoNetworks, Connecting, Connected, Disconnected };
+  enum class Link { NoNetworks, Connecting, Connected, Disconnected, Off };
 
   std::function<void()>      onStateChange;   // connected / disconnected / attempting
   std::function<void(int n)> onScanDone;      // read results with WiFi.SSID(i) etc.
 
-  void begin(const char *hostname) {
+  void begin(const char *hostname, bool enabled = true) {
     load();
+    _hostname = hostname;
     WiFi.persistent(false);          // we store credentials ourselves
-    WiFi.setHostname(hostname);
-    WiFi.mode(WIFI_STA);             // home Wi-Fi only (everything else goes through the app)
-    WiFi.setAutoReconnect(false);    // we handle reconnection/round-robin
-    _nextAttemptAt = millis() + 1000;
+    _enabled = !enabled;             // force setEnabled() to act
+    setEnabled(enabled);
   }
+
+  // Wi-Fi radio on or off. Off saves battery; saved networks are kept.
+  void setEnabled(bool on) {
+    if (on == _enabled) return;
+    _enabled = on;
+    _attempting = false;
+    _scanning = false;
+    _forceIndex = -1;
+    if (on) {
+      WiFi.setHostname(_hostname.c_str());
+      WiFi.mode(WIFI_STA);           // home Wi-Fi only (everything else goes through the app)
+      WiFi.setAutoReconnect(false);  // we handle reconnection/round-robin
+      _nextAttemptAt = millis() + 500;
+      Log.println("[WiFi] Switched on");
+    } else {
+      if (WiFi.getMode() != WIFI_OFF) {   // (never started at all when IRIS boots with Wi-Fi off)
+        WiFi.scanDelete();
+        WiFi.disconnect(true);
+        WiFi.mode(WIFI_OFF);
+      }
+      Log.println("[WiFi] Switched off");
+    }
+    _wasConnected = false;
+    fire();
+  }
+
+  bool enabled() const { return _enabled; }
 
   // True once each time a new connection attempt starts (for the "Connecting" status face)
   bool takeAttemptStarted() {
@@ -46,6 +74,7 @@ public:
   }
 
   void loop() {
+    if (!_enabled) return;
     uint32_t now = millis();
 
     // ---- async scan in progress ----
@@ -139,11 +168,16 @@ public:
   }
 
   void connectTo(const String &ssid) {
+    if (!_enabled) return;
     int idx = indexOf(ssid);
     if (idx >= 0) _forceIndex = idx;
   }
 
   void startScan() {
+    if (!_enabled) {
+      if (onScanDone) onScanDone(0);
+      return;
+    }
     if (_scanning) return;
     if (WiFi.status() != WL_CONNECTED && _attempting) {
       WiFi.disconnect();          // a pending connect attempt blocks scanning
@@ -157,6 +191,7 @@ public:
   }
 
   Link link() const {
+    if (!_enabled) return Link::Off;
     if (WiFi.status() == WL_CONNECTED) return Link::Connected;
     if (_count == 0) return Link::NoNetworks;
     if (_attempting) return Link::Connecting;
@@ -165,6 +200,7 @@ public:
 
   // Connected SSID, or the one currently being tried
   String currentSsid() const {
+    if (!_enabled) return "";
     if (WiFi.status() == WL_CONNECTED) return WiFi.SSID();
     if (_attempting && _tryIndex < _count) return _nets[_tryIndex].ssid;
     return "";
@@ -235,4 +271,6 @@ private:
   uint32_t _nextAttemptAt = 0;
   String   _last;                          // last successfully connected SSID
   bool     _attemptStarted = false;
+  bool     _enabled       = false;
+  String   _hostname;
 };

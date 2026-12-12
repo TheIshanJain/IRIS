@@ -5,6 +5,8 @@
  *            fallback ipapi.co), or a city typed in the web UI (Open-Meteo geocoding).
  *  Weather:  Open-Meteo (free, no API key), refreshed every 15 minutes.
  *  Time:     NTP over the same Wi-Fi; the time zone comes from the location.
+ *  Wi-Fi off: the phone app looks all of this up over its own internet and sends it
+ *            over Bluetooth (setFromPhone / setOffsetFromPhone).
  *
  * All network calls run in a background task, so the animations never freeze.
  * Location + time zone are cached in flash so the clock and greeting are right
@@ -188,6 +190,58 @@ public:
   }
 
   void refreshNow() { _forceWeather = true; }
+
+  // ---- data looked up by the phone app (used while IRIS's Wi-Fi is off) ----
+  void setFromPhone(JsonDocument &in) {
+    bool hadLocation;
+    String city = in["city"] | "";
+    xSemaphoreTake(_mtx, portMAX_DELAY);
+    hadLocation = _d.haveLocation;
+    if (city.length()) {
+      _d.city         = city;
+      _d.region       = in["region"] | "";
+      _d.country      = in["country"] | "";
+      _d.countryCode  = in["cc"] | "";
+      _d.lat          = in["lat"] | _d.lat;
+      _d.lon          = in["lon"] | _d.lon;
+      _d.manual       = in["manual"] | false;
+      _d.haveLocation = true;
+    }
+    if (in["code"].is<int>()) {
+      _d.temp        = in["temp"] | 0.0f;
+      _d.feels       = in["feels"] | 0.0f;
+      _d.humidity    = in["hum"] | 0.0f;
+      _d.wind        = in["wind"] | 0.0f;
+      _d.code        = in["code"] | -1;
+      _d.isDay       = in["isDay"] | true;
+      _d.tmax        = in["tmax"] | 0.0f;
+      _d.tmin        = in["tmin"] | 0.0f;
+      _d.sunrise     = in["sunrise"] | "";
+      _d.sunset      = in["sunset"] | "";
+      _d.haveWeather = true;
+      _d.updatedMs   = millis();
+    }
+    _d.error = "";
+    xSemaphoreGive(_mtx);
+    if (city.length()) {
+      if (!hadLocation) _firstLocation = true;
+      saveCache();
+    }
+    Log.printf("[Weather] From phone: %s, %s\n", city.c_str(), weatherText(in["code"] | -1));
+  }
+
+  // The phone's own time zone (seconds east of UTC)
+  void setOffsetFromPhone(long offset) {
+    xSemaphoreTake(_mtx, portMAX_DELAY);
+    bool changed = !_d.haveOffset || _d.utcOffset != offset;
+    _d.utcOffset  = offset;
+    _d.haveOffset = true;
+    xSemaphoreGive(_mtx);
+    if (changed) {
+      _offsetChanged = true;
+      saveCache();
+    }
+  }
 
   // True once each time the UTC offset changes (main loop applies it to the clock)
   bool takeOffsetChange(long &offset) {

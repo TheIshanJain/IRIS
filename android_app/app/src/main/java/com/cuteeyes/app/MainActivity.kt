@@ -1,6 +1,5 @@
 package com.cuteeyes.app
 
-import com.cuteeyes.app.ui.AsleepBanner
 import androidx.compose.foundation.layout.Column
 import android.Manifest
 import android.content.pm.PackageManager
@@ -100,7 +99,7 @@ fun IrisAppUi() {
             }
         },
         bottomBar = {
-            if (stage == Stage.Ready || stage == Stage.Asleep) {
+            if (stage == Stage.Ready) {
                 NavigationBar(containerColor = th.card) {
                     val colors = NavigationBarItemDefaults.colors(
                         selectedTextColor = th.accent,
@@ -125,9 +124,7 @@ fun IrisAppUi() {
                 Stage.Disconnected -> ConnectScreen()
                 Stage.Connecting -> ConnectingScreen()
                 Stage.NeedsPin -> PinScreen()
-                Stage.Ready, Stage.Asleep -> Column(Modifier.fillMaxSize()) {
-                    // While IRIS sleeps: same tabs (last known info) plus a "Wake" banner
-                    if (stage == Stage.Asleep) AsleepBanner()
+                Stage.Ready -> Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f)) {
                         when (tab) {
                             0 -> HomeScreen()

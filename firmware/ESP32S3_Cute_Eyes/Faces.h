@@ -214,7 +214,7 @@ void drawClockWords(const WeatherData &w) {
     printCentered("FOR TIME", 132, 2, C_DIM);
     return;
   }
-  int m5 = ((t.tm_min + 2) / 5) * 5;                 // nearest five minutes
+  int m5 = (t.tm_min / 5) * 5;                       // the five minutes just passed (dots add the rest)
   int hour = t.tm_hour;
   if (m5 == 60) { m5 = 0; hour++; }
   if (m5 > 30) hour++;
@@ -243,7 +243,7 @@ void drawClockWords(const WeatherData &w) {
     y += sizes[i] * 8 + 8;
   }
   // a dot per extra minute past the five, like classic word clocks
-  int extra = (t.tm_min - ((t.tm_min / 5) * 5));
+  int extra = t.tm_min - m5;                         // 0..4
   for (int i = 0; i < 4; i++) gfx->fillCircle(102 + i * 12, 206, 3, i < extra ? C_PINK : MK_RGB(40, 46, 70));
 }
 

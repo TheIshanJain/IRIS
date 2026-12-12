@@ -182,6 +182,19 @@ class BleClient(private val context: Context, private val scope: CoroutineScope)
         _link.value = Link.Disconnected
     }
 
+    /**
+     * Ask Android for a fast connection while sending lots of data (firmware, photo):
+     * about 3-4x quicker than the default. Back to balanced afterwards to save battery.
+     */
+    fun setHighSpeed(on: Boolean) {
+        try {
+            gatt?.requestConnectionPriority(
+                if (on) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     private fun closeGatt() {
         gatt?.let {
             try {

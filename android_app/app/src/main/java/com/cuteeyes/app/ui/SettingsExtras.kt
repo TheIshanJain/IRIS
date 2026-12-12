@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cuteeyes.app.DeviceSettings
 import com.cuteeyes.app.Iris
-import com.cuteeyes.app.Stage
 
 // ================================================================ GREETING (moved here from Eyes)
 
@@ -244,7 +243,7 @@ fun PhotoCard(cur: DeviceSettings?) {
             }
             if (cur?.hasPhoto == true) SoftButton("Remove", Modifier.weight(0.6f), danger = true, enabled = progress == null) { Iris.deletePhoto() }
         }
-        Text("The centre of your photo is used. It takes about 10 seconds to send.", color = th.dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+        Text("The centre of your photo is used. It takes about 15-30 seconds to send.", color = th.dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -263,57 +262,57 @@ private fun PhotoBubble(bmp: Bitmap?) {
     }
 }
 
-// ================================================================ POWER & SLEEP
+// ================================================================ POWER & BATTERY
+
+/** IRIS's own Wi-Fi switch (also on the Wi-Fi tab). */
+@Composable
+fun IrisWifiToggle(cur: DeviceSettings?) {
+    val th = LocalAppTheme.current
+    val status by Iris.status.collectAsState()
+    val on = cur?.wifiOn ?: true
+    ToggleRow(
+        "IRIS Wi-Fi",
+        if (on) "On: IRIS gets the time, weather and updates itself"
+        else "Off: saves battery. Your phone sends the time and weather instead",
+        "📶", on,
+    ) { Iris.set("wifiOn", it) }
+    if (on && status?.saver == true) {
+        Text(
+            "Paused by battery saver until IRIS is charging.",
+            color = th.dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(bottom = 4.dp),
+        )
+    }
+}
 
 @Composable
 fun PowerCard(cur: DeviceSettings?) {
     val th = LocalAppTheme.current
-    val stage by Iris.stage.collectAsState()
-    val waking by Iris.waking.collectAsState()
-    val asleep = stage == Stage.Asleep
-    IrisCard(highlighted = asleep) {
-        if (asleep) {
-            Text("😴  IRIS is asleep", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+    val status by Iris.status.collectAsState()
+    val saver = status?.saver == true
+    IrisCard(highlighted = saver) {
+        IrisWifiToggle(cur)
+        Spacer(Modifier.height(8.dp))
+        if (saver) {
+            Text("🪫  Battery saver is on" + (status?.battery?.takeIf { it >= 0 }?.let { " ($it%)" } ?: ""),
+                fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(
-                "It listens for your phone for a moment every ~20 seconds. Waking can take up to half a minute - keep the phone close.",
+                "Dimmer screen, screen off after 30 seconds, Wi-Fi off and the always-on display paused. " +
+                    "It switches back by itself once IRIS is charging.",
                 color = th.dim, fontSize = 12.sp, lineHeight = 16.sp,
             )
-            Spacer(Modifier.height(10.dp))
-            PrimaryButton(if (waking) "⏳  Waking IRIS..." else "☀️  Wake IRIS", Modifier.fillMaxWidth(), enabled = !waking) { Iris.wake() }
-            Text("You can also press IRIS's BOOT button.", color = th.dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
         } else {
-            SelectRow(
-                "Deep sleep after", "with no notifications, connections or shakes",
-                listOf(60 to "1 hour", 180 to "3 hours", 360 to "6 hours", 720 to "12 hours", 0 to "Never"),
-                cur?.sleepAfter ?: 180,
-            ) { Iris.set("sleepAfter", it) }
+            Text("🔋  Battery saver", fontWeight = FontWeight.SemiBold)
             Text(
-                "Before sleeping IRIS says so on screen. While asleep it uses very little battery and wakes from here (\"Wake IRIS\") or its BOOT button. Not used while the always-on display is on.",
-                color = th.dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 6.dp),
+                "Turns on by itself below 20% battery: you get a notification on this phone and on IRIS, " +
+                    "then the screen dims, turns off after 30 seconds, Wi-Fi goes off and the always-on display pauses. " +
+                    "Off again once IRIS is charging.",
+                color = th.dim, fontSize = 12.sp, lineHeight = 16.sp,
             )
-            SoftButton("😴  Sleep now", Modifier.fillMaxWidth(), enabled = stage == Stage.Ready) { Iris.sleepNow() }
         }
-    }
-}
-
-/** Shown at the top of the tabs while IRIS sleeps. */
-@Composable
-fun AsleepBanner() {
-    val th = LocalAppTheme.current
-    val waking by Iris.waking.collectAsState()
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Brush.horizontalGradient(listOf(th.accent.copy(alpha = 0.22f), th.accent2.copy(alpha = 0.22f))))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("😴", fontSize = 22.sp)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text("IRIS is asleep", fontWeight = FontWeight.Bold)
-            Text(if (waking) "Waking it up..." else "Saving battery. Showing the last known info.", color = th.dim, fontSize = 12.sp)
-        }
-        if (!waking) SoftButton("Wake", Modifier.width(90.dp)) { Iris.wake() }
+        Text(
+            "To save more: the screen turns off after the screen timeout and only comes back for a shake, " +
+                "a notification, the app, the BOOT button or a battery alert.",
+            color = th.dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }

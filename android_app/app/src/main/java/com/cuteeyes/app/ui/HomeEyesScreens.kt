@@ -117,7 +117,7 @@ fun HomeScreen() {
                 IrisCard(Modifier.weight(1f)) {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(if (inf?.timeValid == true) inf.time else "--:--", style = MaterialTheme.typography.headlineLarge, color = th.text)
-                        Text(if (inf?.timeValid == true) inf.date else "Needs Wi-Fi", color = th.dim, fontSize = 13.sp)
+                        Text(if (inf?.timeValid == true) inf.date else "Waiting for the time", color = th.dim, fontSize = 13.sp)
                     }
                 }
                 IrisCard(Modifier.weight(1f), onClick = { showWeather = !showWeather }) {
@@ -127,7 +127,7 @@ fun HomeScreen() {
                             Text(inf.text, color = th.dim, fontSize = 13.sp, maxLines = 1)
                         } else {
                             Text("🌡️", fontSize = 30.sp)
-                            Text(if (st?.online == true) "Loading..." else "Needs Wi-Fi", color = th.dim, fontSize = 13.sp)
+                            Text(if (st?.online == true || st?.wifiOff == true) "Loading..." else "Needs Wi-Fi", color = th.dim, fontSize = 13.sp)
                         }
                     }
                 }
@@ -151,8 +151,8 @@ fun HomeScreen() {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (st != null) {
-                    Chip("${batteryEmoji(st.batteryState, st.battery)} ${batteryText(st.batteryState, st.battery)}")
-                    Chip(if (st.online) "📶 ${st.ssid}" else "📶 Offline")
+                    Chip("${batteryEmoji(st.batteryState, st.battery)} ${batteryText(st.batteryState, st.battery)}" + if (st.saver) " · saver" else "")
+                    Chip(if (st.online) "📶 ${st.ssid}" else if (st.wifiOff) "📴 Wi-Fi off" else "📶 Offline")
                     Chip(
                         when (st.screen) {
                             "clock" -> "🕑 Clock"

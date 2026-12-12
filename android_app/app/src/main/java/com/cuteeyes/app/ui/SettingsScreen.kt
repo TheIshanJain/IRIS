@@ -229,7 +229,7 @@ fun SettingsScreen() {
 
         // ------------------------------------------------ background
         // ------------------------------------------------ power
-        item { SectionTitle("Power & sleep") }
+        item { SectionTitle("Power & battery") }
         item { PowerCard(cur) }
 
         item { SectionTitle("Stay connected") }

@@ -239,7 +239,7 @@ private fun DevArea() {
                         Text("Upload firmware over Bluetooth", fontWeight = FontWeight.Bold)
                         Text(
                             "Arduino IDE: Sketch → Export Compiled Binary, copy the ESP32S3_Cute_Eyes.ino.bin file to your phone, then pick it here. " +
-                                "Use the plain .ino.bin (not merged / bootloader / partitions). Takes 1-3 minutes - keep the phone close.",
+                                "Use the plain .ino.bin (not merged / bootloader / partitions). Takes about 2-5 minutes - keep the phone close and its screen on.",
                             color = th.dim, fontSize = 13.sp,
                         )
                         Spacer(Modifier.height(10.dp))

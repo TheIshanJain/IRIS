@@ -35,16 +35,17 @@ import java.text.Normalizer
 
 // ============================================================ data
 
-/** Asleep = IRIS is in its deep-sleep cycle; the app keeps showing its tabs with a "Wake IRIS" button. */
-enum class Stage { Disconnected, Connecting, NeedsPin, Ready, Asleep }
+enum class Stage { Disconnected, Connecting, NeedsPin, Ready }
 
 data class DeviceStatus(
     val name: String, val firmware: String, val wifi: String, val ssid: String, val ip: String,
     val rssi: Int, val saved: Int, val ota: String, val latest: String,
     val battery: Int, val batteryVolts: Double, val batteryState: String,
     val expression: String, val expressionTheme: Int, val screen: String,
+    val saver: Boolean, val wifiOn: Boolean,
 ) {
     val online get() = wifi == "connected"
+    val wifiOff get() = wifi == "off"
 
     companion object {
         fun from(o: JSONObject) = DeviceStatus(
@@ -54,6 +55,7 @@ data class DeviceStatus(
             latest = o.optString("latest"), battery = o.optInt("bat", -1), batteryVolts = o.optDouble("batV", 0.0),
             batteryState = o.optString("batState", "none"), expression = o.optString("expr"),
             expressionTheme = o.optInt("exprTheme", 1), screen = o.optString("screen", "eyes"),
+            saver = o.optBoolean("saver"), wifiOn = o.optBoolean("wifiOn", true),
         )
     }
 }
@@ -64,7 +66,7 @@ data class DeviceSettings(
     val name: String = "", val screenTimeout: Int = 300, val clockAfter: Int = 60,
     val eyeTheme: Int = 1, val notifyOn: Boolean = true, val notifySecs: Int = 8, val city: String = "",
     val clockStyle: Int = 0, val aodOn: Boolean = false, val aodMode: Int = 0, val aodExpr: String = "Happy",
-    val aodEvery: Int = 30, val aodDim: Boolean = true, val sleepAfter: Int = 180, val hasPhoto: Boolean = false,
+    val aodEvery: Int = 30, val aodDim: Boolean = true, val wifiOn: Boolean = true, val hasPhoto: Boolean = false,
 ) {
     companion object {
         fun from(o: JSONObject) = DeviceSettings(
@@ -76,7 +78,7 @@ data class DeviceSettings(
             notifySecs = o.optInt("notifySecs", 8), city = o.optString("city"),
             clockStyle = o.optInt("clockStyle", 0), aodOn = o.optBoolean("aodOn"), aodMode = o.optInt("aodMode", 0),
             aodExpr = o.optString("aodExpr", "Happy"), aodEvery = o.optInt("aodEvery", 30),
-            aodDim = o.optBoolean("aodDim", true), sleepAfter = o.optInt("sleepAfter", 180),
+            aodDim = o.optBoolean("aodDim", true), wifiOn = o.optBoolean("wifiOn", true),
             hasPhoto = o.optBoolean("hasPhoto"),
         )
     }
@@ -142,10 +144,6 @@ object Iris {
     val photoProgress = MutableStateFlow<Float?>(null)
     val photoPreview = MutableStateFlow<Bitmap?>(null)
 
-    /** True while the user pressed "Wake IRIS" and we're trying to catch its listening window. */
-    val waking = MutableStateFlow(false)
-    private var wakeUntil = 0L
-
     /** Short messages for the snackbar. */
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
@@ -158,6 +156,12 @@ object Iris {
     private var lastNotifAt = 0L
     private var logSince = 0L
     private val pendingAcks = mutableMapOf<String, CompletableDeferred<JSONObject>>()
+
+    // time + weather from the phone while IRIS's Wi-Fi is off
+    private var lastTimeSent = 0L
+    private var lastWxSent = 0L
+    private var wxBusy = false
+    private var saverAlerted = false
 
     // ------------------------------------------------------------ setup
 
@@ -175,7 +179,7 @@ object Iris {
                 when (link) {
                     BleClient.Link.Disconnected -> onDisconnected()
                     BleClient.Link.Connecting ->
-                        if (stage.value != Stage.Ready && stage.value != Stage.Asleep) stage.value = Stage.Connecting
+                        if (stage.value != Stage.Ready) stage.value = Stage.Connecting
                     BleClient.Link.Connected -> onLinkUp()
                 }
             }
@@ -269,7 +273,7 @@ object Iris {
         val token = tokenFor(ble.deviceAddress)
         if (token != null) {
             authWithToken = true
-            if (stage.value != Stage.Asleep) stage.value = Stage.Connecting
+            stage.value = Stage.Connecting
             send(JSONObject().put("cmd", "auth").put("token", token))
         } else {
             authWithToken = false
@@ -279,18 +283,6 @@ object Iris {
 
     private fun onDisconnected() {
         val wasReady = stage.value == Stage.Ready
-        if (stage.value == Stage.Asleep && wantLink && lastDevice != null) {
-            // IRIS is in its sleep cycle: keep the tabs, check in gently (or fast while waking)
-            fwProgress.value = null
-            photoProgress.value = null
-            val waking = this.waking.value && System.currentTimeMillis() < wakeUntil
-            if (!waking && this.waking.value) {
-                this.waking.value = false
-                say("IRIS didn't wake up - keep the phone close and try again, or press its BOOT button")
-            }
-            scheduleReconnect(if (waking) 1_500 else 120_000)
-            return
-        }
         stage.value = Stage.Disconnected
         status.value = null
         nearby.value = emptyList()
@@ -298,6 +290,7 @@ object Iris {
         otaProgress.value = null
         devUnlocked.value = false
         fwProgress.value = null
+        photoProgress.value = null
         iconsSent.clear()
         if (wantLink && lastDevice != null && tokenFor(lastDevice!!.first) != null) {
             if (wasReady) reconnectAttempt = 0
@@ -315,7 +308,7 @@ object Iris {
         reconnectJob = scope.launch {
             delay(afterMs)
             val d = lastDevice ?: return@launch
-            if (!ble.isBluetoothOn || (stage.value != Stage.Disconnected && stage.value != Stage.Asleep)) return@launch
+            if (!ble.isBluetoothOn || stage.value != Stage.Disconnected) return@launch
             reconnectAttempt++
             ble.connect(d.first, d.second)
         }
@@ -329,7 +322,49 @@ object Iris {
         if (token != null) ed.putString("token_${ble.deviceAddress}", token)
         ed.apply()
         IrisService.start(appContext)
+        lastTimeSent = 0L                    // the first status report sends the phone's time...
+        lastWxSent = 0L                      // ...and the weather, if IRIS is offline
         refreshAll()
+    }
+
+    // ------------------------------------------------------------ time + weather from the phone
+
+    /** The phone's clock, so IRIS's clock is right even without its own Wi-Fi. */
+    private fun sendTime() {
+        lastTimeSent = System.currentTimeMillis()
+        send(PhoneData.timeCommand())
+    }
+
+    /** Called for every status report (on connect and every 30 s). */
+    private fun keepPhoneDataFresh(s: DeviceStatus) {
+        if (!firmwareAtLeast(s.firmware, 2, 2)) return      // older IRIS firmware doesn't know these
+        val now = System.currentTimeMillis()
+        if (now - lastTimeSent > 30 * 60_000L) sendTime()
+        // IRIS can't get the weather itself: look it up on the phone every 15 minutes
+        if (!s.online && !wxBusy && now - lastWxSent > 15 * 60_000L) {
+            wxBusy = true
+            lastWxSent = now
+            scope.launch {
+                delay(1_500)                                   // let IRIS's settings (manual city) arrive first
+                val city = settings.value?.city.orEmpty()
+                val wx = withContext(Dispatchers.IO) { PhoneData.weatherCommand(city) }
+                wxBusy = false
+                if (wx == null) {
+                    lastWxSent = now - 10 * 60_000L          // no internet on the phone: try again in ~5 min
+                } else if (stage.value == Stage.Ready) {
+                    ble.send(wx.toString())
+                    delay(500)
+                    refreshInfo()
+                }
+            }
+        }
+    }
+
+    private fun firmwareAtLeast(fw: String, major: Int, minor: Int): Boolean {
+        val p = fw.split('.').map { it.toIntOrNull() ?: 0 }
+        val ma = p.getOrElse(0) { 0 }
+        val mi = p.getOrElse(1) { 0 }
+        return ma > major || (ma == major && mi >= minor)
     }
 
     // ------------------------------------------------------------ incoming
@@ -342,15 +377,7 @@ object Iris {
         }
         when (o.optString("type")) {
             "auth" -> {
-                if (o.optBoolean("ok") && o.optBoolean("asleep")) {
-                    // IRIS answered from its sleep cycle
-                    stage.value = Stage.Asleep
-                    if (waking.value) {
-                        send(cmd("wake"))
-                    } else {
-                        ble.disconnect()        // let it sleep; we'll check again later
-                    }
-                } else if (o.optBoolean("ok")) {
+                if (o.optBoolean("ok")) {
                     onReady(o.optString("token").takeIf { it.length == 32 })
                     if (!authWithToken) say(o.optString("msg"))
                 } else if (authWithToken) {
@@ -365,8 +392,28 @@ object Iris {
             }
             "status" -> {
                 val s = DeviceStatus.from(o)
+                val before = status.value
                 status.value = s
                 if (s.ota != "downloading") otaProgress.value = null
+                if (before != null && !s.online && (before.online || (s.wifiOff && !before.wifiOff))) lastWxSent = 0L   // IRIS just went offline
+                keepPhoneDataFresh(s)
+            }
+            "battery_saver" -> {
+                val on = o.optBoolean("on")
+                val pct = o.optInt("pct", -1)
+                if (on && !saverAlerted) {
+                    saverAlerted = true
+                    IrisService.alert(
+                        appContext, "IRIS battery low" + (if (pct >= 0) " ($pct%)" else ""),
+                        "Battery saver is on: dimmer screen, shorter screen timeout, Wi-Fi off. Charge IRIS to switch it back.",
+                    )
+                    say("IRIS battery low - battery saver on")
+                } else if (!on && saverAlerted) {
+                    saverAlerted = false
+                    IrisService.clearAlert(appContext)
+                    say("IRIS battery saver off")
+                }
+                refreshStatus()
             }
             "settings" -> settings.value = DeviceSettings.from(o)
             "info" -> info.value = DeviceInfo.from(o)
@@ -410,18 +457,9 @@ object Iris {
                 logSince = o.optLong("last", logSince)
                 if (add.isNotEmpty()) logs.value = (logs.value + add).takeLast(400)
             }
-            "sleeping" -> {
-                stage.value = Stage.Asleep
-                say(o.optString("msg", "IRIS went to sleep"))
-            }
             "ack" -> {
                 pendingAcks.remove(o.optString("cmd"))?.complete(o)
                 val cmd = o.optString("cmd")
-                if (cmd == "wake" && stage.value == Stage.Asleep) {
-                    waking.value = false
-                    stage.value = Stage.Disconnected     // IRIS restarts now; normal reconnect follows
-                    scheduleReconnect(4_000)
-                }
                 if (cmd != "fw_begin" && cmd != "fw_end" && !cmd.startsWith("photo_")) o.optString("msg").takeIf { it.isNotEmpty() }?.let { say(it) }
             }
             "error" -> {
@@ -455,22 +493,6 @@ object Iris {
     fun sendPin(pin: String) = send(cmd("auth").put("pin", pin))
     fun next() = send(cmd("next"))
 
-    /** Put IRIS into deep sleep right away. */
-    fun sleepNow() = send(cmd("sleep"))
-
-    /** Wake a sleeping IRIS: keep trying to catch one of its listening windows (every ~20 s). */
-    fun wake() {
-        if (stage.value == Stage.Ready) {
-            say("IRIS is already awake")
-            return
-        }
-        waking.value = true
-        wakeUntil = System.currentTimeMillis() + 90_000
-        if (stage.value != Stage.Asleep) stage.value = Stage.Asleep
-        wantLink = true
-        IrisService.start(appContext)
-        scheduleReconnect(0)
-    }
     fun greet() = send(cmd("greet"))
     fun checkForUpdate() = send(cmd("ota"))
     fun connectNetwork(ssid: String) = send(cmd("connect").put("ssid", ssid))
@@ -501,12 +523,14 @@ object Iris {
                 "aodExpr" -> s.copy(aodExpr = value as String)
                 "aodEvery" -> s.copy(aodEvery = value as Int)
                 "aodDim" -> s.copy(aodDim = value as Boolean)
-                "sleepAfter" -> s.copy(sleepAfter = value as Int)
+                "wifiOn" -> s.copy(wifiOn = value as Boolean)
                 else -> s
             }
         }
         send(cmd("set").put(key, value))
         if (key == "city" || key == "name") scope.launch { delay(1500); refreshInfo() }
+        if (key == "city") lastWxSent = 0L          // look the new city up on the phone too
+        if (key == "wifiOn") scope.launch { delay(800); refreshStatus() }
     }
 
     fun scanWifi() {
@@ -569,11 +593,14 @@ object Iris {
                 say(begin?.optString("msg") ?: "IRIS didn't answer")
                 return@launch
             }
+            ble.setHighSpeed(true)
+            delay(300)
             val chunk = ble.chunkSize
             var off = 0
             while (off < bytes.size) {
                 val end = minOf(off + chunk, bytes.size)
                 if (!ble.sendFirmware(bytes.copyOfRange(off, end))) {
+                    ble.setHighSpeed(false)
                     fwProgress.value = null
                     send(cmd("fw_abort"))
                     say("Upload interrupted - try again")
@@ -582,6 +609,7 @@ object Iris {
                 off = end
                 fwProgress.value = off.toFloat() / bytes.size
             }
+            ble.setHighSpeed(false)
             val done = awaitAck("fw_end", cmd("fw_end"), 30_000)
             fwProgress.value = null
             say(done?.optString("msg") ?: "No answer after upload")
@@ -616,11 +644,14 @@ object Iris {
                 say(begin?.optString("msg") ?: "IRIS didn't answer")
                 return@launch
             }
+            ble.setHighSpeed(true)
+            delay(300)
             val chunk = ble.chunkSize
             var off = 0
             while (off < bytes.size) {
                 val end = minOf(off + chunk, bytes.size)
                 if (!ble.sendFirmware(bytes.copyOfRange(off, end))) {
+                    ble.setHighSpeed(false)
                     photoProgress.value = null
                     send(cmd("photo_abort"))
                     say("Photo transfer interrupted - try again")
@@ -629,6 +660,7 @@ object Iris {
                 off = end
                 photoProgress.value = off.toFloat() / bytes.size
             }
+            ble.setHighSpeed(false)
             val done = awaitAck("photo_end", cmd("photo_end"), 15_000)
             photoProgress.value = null
             if (done?.optBoolean("ok") == true) {

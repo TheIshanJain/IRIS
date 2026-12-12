@@ -6,7 +6,7 @@
 
 // ===================== Firmware identity =====================
 // Bump this every time you publish an OTA update (must be higher than the last one).
-#define FW_VERSION        "2.1.0"
+#define FW_VERSION        "2.2.0"
 
 // Devices only accept OTA manifests whose "device" field matches this.
 #define OTA_DEVICE_TYPE   "cute-eyes-s3"
@@ -26,11 +26,14 @@
 // Advertised name becomes e.g. "IRIS-3F2A"
 #define BLE_NAME_PREFIX   "IRIS"
 
-// ===================== Deep sleep =====================
-// While asleep IRIS wakes up every SLEEP_BEACON_INTERVAL_S seconds for about 2.5 s and
-// listens for your phone (the "Wake IRIS" button in the app). Bluetooth is off in between.
-#define SLEEP_BEACON_INTERVAL_S  20
-#define SLEEP_BEACON_WINDOW_MS   2500
+// ===================== Battery saver =====================
+// Below SAVER_ON_PCT (while running on battery) IRIS warns you, then saves power:
+// screen dimmed, short screen timeout, Wi-Fi off, always-on display paused.
+// It switches back once the battery is charging or above SAVER_OFF_PCT.
+#define SAVER_ON_PCT        20
+#define SAVER_OFF_PCT       25
+#define SAVER_BRIGHTNESS_PCT 30     // % of your normal brightness (never below 10/255)
+#define SAVER_TIMEOUT_S     30      // screen timeout while saving
 
 // ===================== Developer section of the app =====================
 // Device details, logs, every expression, firmware upload and reboot.

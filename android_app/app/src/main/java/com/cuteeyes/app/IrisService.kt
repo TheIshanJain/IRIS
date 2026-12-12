@@ -73,5 +73,46 @@ class IrisService : Service() {
         fun stop(context: Context) {
             context.stopService(Intent(context, IrisService::class.java))
         }
+
+        private const val ALERT_CHANNEL = "iris_alerts"
+        private const val ALERT_ID = 8
+
+        /** A normal (dismissable) phone notification, e.g. "IRIS battery low". */
+        fun alert(context: Context, title: String, text: String) {
+            try {
+                val nm = context.getSystemService(NotificationManager::class.java)
+                if (!nm.areNotificationsEnabled()) return
+                nm.createNotificationChannel(
+                    NotificationChannel(ALERT_CHANNEL, "IRIS alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "Battery warnings from IRIS"
+                    }
+                )
+                val open = PendingIntent.getActivity(
+                    context, 1,
+                    context.packageManager.getLaunchIntentForPackage(context.packageName)
+                        ?: Intent(context, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                nm.notify(
+                    ALERT_ID,
+                    NotificationCompat.Builder(context, ALERT_CHANNEL)
+                        .setSmallIcon(R.drawable.ic_stat_iris)
+                        .setContentTitle(title)
+                        .setContentText(text)
+                        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                        .setContentIntent(open)
+                        .setAutoCancel(true)
+                        .build(),
+                )
+            } catch (_: Exception) {
+            }
+        }
+
+        fun clearAlert(context: Context) {
+            try {
+                context.getSystemService(NotificationManager::class.java).cancel(ALERT_ID)
+            } catch (_: Exception) {
+            }
+        }
     }
 }

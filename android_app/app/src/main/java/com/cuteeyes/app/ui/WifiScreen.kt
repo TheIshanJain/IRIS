@@ -54,6 +54,7 @@ private fun wifiText(s: DeviceStatus): String = when (s.wifi) {
     "connected" -> "Connected to ${s.ssid}"
     "connecting" -> "Connecting to ${s.ssid}..."
     "no_networks" -> "No Wi-Fi saved yet"
+    "off" -> if (s.saver) "Wi-Fi paused by battery saver" else "IRIS's Wi-Fi is off"
     else -> "Not connected"
 }
 
@@ -67,6 +68,7 @@ fun WifiScreen() {
     val saved by Iris.saved.collectAsState()
     val nearby by Iris.nearby.collectAsState()
     val scanning by Iris.wifiScanning.collectAsState()
+    val cur by Iris.settings.collectAsState()
     var dialog by remember { mutableStateOf<NetDialog?>(null) }
     var forget by remember { mutableStateOf<String?>(null) }
 
@@ -81,10 +83,13 @@ fun WifiScreen() {
             val st = s
             IrisCard {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (st?.online == true) "📶" else if (st?.wifi == "connecting") "⏳" else "🔌", fontSize = 40.sp)
+                    Text(if (st?.online == true) "📶" else if (st?.wifi == "connecting") "⏳" else if (st?.wifiOff == true) "📴" else "🔌", fontSize = 40.sp)
                     Text(st?.let { wifiText(it) } ?: "Loading...", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                     if (st?.online == true) Text("${signalBars(st.rssi)}  ${st.ip}", color = th.dim, fontSize = 13.sp)
+                    if (st?.wifiOff == true) Text("Your phone sends IRIS the time and weather.", color = th.dim, fontSize = 13.sp, textAlign = TextAlign.Center)
                 }
+                Spacer(Modifier.height(8.dp))
+                IrisWifiToggle(cur)
             }
         }
 

@@ -130,9 +130,16 @@ private:
     int s = constrain(sensitivity, 1, 10);
     float accThr = 1.6f - s * 0.11f;         // extra g beyond gravity: 1 -> 1.49 g, 5 -> 1.05 g, 10 -> 0.5 g
     float gyrThr = 520.0f - s * 38.0f;       // rotation: 1 -> 482 dps, 5 -> 330 dps, 10 -> 140 dps
-    bool above = fabsf(_mag - 1.0f) > accThr || _gyro > gyrThr;
+    // Each sensor gets its own edge detector: in a hard shake the gyroscope peaks mid-swing and the
+    // accelerometer at each turn-around, so a combined "either is high" signal could stay high the
+    // whole time and count only one jolt.
+    bool accAbove = fabsf(_mag - 1.0f) > accThr;
+    bool gyrAbove = _gyro > gyrThr;
+    bool edge = (accAbove && !_wasAcc) || (gyrAbove && !_wasGyr);
+    _wasAcc = accAbove;
+    _wasGyr = gyrAbove;
 
-    if (above && !_wasAbove && now - _lastPeak > 70) {   // a new jolt (rising edge, debounced)
+    if (edge && now - _lastPeak > 70) {                  // a new jolt (rising edge, debounced)
       _lastPeak = now;
       peakCount = peakCount + 1;
       _peaks[_head] = now;
@@ -145,7 +152,6 @@ private:
         _peaks[0] = _peaks[1] = _peaks[2] = 0;
       }
     }
-    _wasAbove = above;
   }
 
   uint8_t read8(uint8_t reg) {
@@ -175,7 +181,7 @@ private:
   bool              _bigEndian = false;
   volatile float    _mag = 1.0f, _gyro = 0;
   volatile bool     _pending = false;
-  bool              _wasAbove = false;
+  bool              _wasAcc = false, _wasGyr = false;
   uint32_t          _peaks[3] = { 0, 0, 0 };
   int               _head = 0;
   uint32_t          _lastPeak = 0, _lastShake = 0;

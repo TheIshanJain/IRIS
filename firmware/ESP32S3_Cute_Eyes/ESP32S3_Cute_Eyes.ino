@@ -6,8 +6,10 @@
  *   - Eye expressions in 4 selectable themes (one at a time); a 5th "status" theme
  *     shows device states: connecting, charging, battery full/low, errors, notifications
  *   - Phone notifications with the real app logo, sender and first line
- *   - Shake to change expression (QMI8658), clock face when idle, screen sleep
- *   - Wi-Fi (up to 5 networks), location, weather and 24 h clock (NTP)
+ *   - Shake to change expression (QMI8658), clock face when idle, screen timeout
+ *   - Wi-Fi (up to 5 networks), location, weather and 24 h clock (NTP).
+ *     Wi-Fi can be switched off to save battery: the app then sends time + weather.
+ *   - Battery saver below 20%: dimmer screen, short timeout, Wi-Fi and always-on off
  *   - Boot greeting in the local language + your name
  *   - Battery level on GPIO1
  *   - Cloud OTA (GitHub) + developer firmware upload over Bluetooth
@@ -32,8 +34,8 @@
 #include <Update.h>
 #include <Preferences.h>
 #include <esp_system.h>
-#include <esp_sleep.h>
 #include <driver/gpio.h>
+#include <sys/time.h>
 #include <vector>
 #include <algorithm>
 
@@ -77,6 +79,7 @@ Imu            imu;
 Battery        batt;   // battery monitor (battery() is the status-face icon in Themes.h)
 WeatherService weather;
 String         deviceName;
+bool           otaConfigured = false;   // a real OTA_MANIFEST_URL is set in Config.h
 
 // =====================================================================
 //                        SETTINGS (saved in flash)
@@ -101,7 +104,7 @@ struct Settings {
   String aodExpr     = "Happy";
   int  aodEvery      = 30;   // seconds between changes (auto-change mode)
   bool aodDim        = true; // dim the screen while showing the always-on display
-  int  sleepAfter    = 180;  // minutes without activity -> deep sleep (0 = never)
+  bool wifiOn        = true; // IRIS's own Wi-Fi (off = the phone sends time + weather)
 } settings;
 
 void loadSettings() {
@@ -132,7 +135,7 @@ void loadSettings() {
   settings.aodExpr    = p.getString("aodExpr", settings.aodExpr);
   settings.aodEvery   = p.getInt("aodEvery", settings.aodEvery);
   settings.aodDim     = p.getBool("aodDim", settings.aodDim);
-  settings.sleepAfter = p.getInt("sleepMin", settings.sleepAfter);
+  settings.wifiOn     = p.getBool("wifiOn", settings.wifiOn);
   p.end();
 }
 
@@ -157,7 +160,7 @@ void saveSettings() {
   p.putString("aodExpr", settings.aodExpr);
   p.putInt("aodEvery", settings.aodEvery);
   p.putBool("aodDim", settings.aodDim);
-  p.putInt("sleepMin", settings.sleepAfter);
+  p.putBool("wifiOn", settings.wifiOn);
   p.end();
 }
 
@@ -168,39 +171,53 @@ void saveSettings() {
 uint32_t lastActivity = 0;
 bool     screenOff    = false;
 
-// Shake, app commands, notifications and the BOOT button all count as activity
-// Deep sleep counts hours without any "life": notifications, app commands,
-// new Bluetooth / Wi-Fi connections, shakes, button presses.
-uint32_t lastLifeSign = 0;
-void lifeSign() { lastLifeSign = millis(); }
+// ---------- battery saver (below SAVER_ON_PCT on battery, see Config.h) ----------
+bool batterySaver = false;
+bool wifiStarted  = false;                    // set once wifi.begin() has run
+
+int effBrightness() {
+  return batterySaver ? max(10, settings.brightness * SAVER_BRIGHTNESS_PCT / 100) : settings.brightness;
+}
+int effTimeout() {                            // seconds, 0 = never
+  int t = settings.screenTimeout;
+  if (batterySaver && (t == 0 || t > SAVER_TIMEOUT_S)) t = SAVER_TIMEOUT_S;
+  return t;
+}
+bool aodActive()  { return settings.aodOn && !batterySaver; }
+bool wifiWanted() { return settings.wifiOn && !batterySaver; }
 
 bool aodDimmed = false;                       // backlight dimmed for the always-on display
-int  aodDimLevel() { return max(10, settings.brightness * 30 / 100); }
+int  aodDimLevel()    { return max(10, effBrightness() * 30 / 100); }
+int  backlightLevel() { return aodDimmed ? aodDimLevel() : effBrightness(); }
 
+// Only these turn the screen back on after the timeout: a shake, a notification,
+// controls used in the app, the BOOT button and battery alerts.
+// (Wi-Fi connecting, the phone reconnecting, update checks etc. never wake it.)
 void markActivity() {
   lastActivity = millis();
-  lifeSign();
   if (screenOff) {
     screenOff = false;
-    analogWrite(LCD_BL, settings.brightness);
+    analogWrite(LCD_BL, backlightLevel());
     Log.println("[Screen] On");
   }
 }
 
 Face currentFace() {
   uint32_t idle = millis() - lastActivity;
-  if (settings.aodOn) {                        // always-on display: never turns off
+  if (aodActive()) {                           // always-on display: never turns off
     uint32_t after = (uint32_t)(settings.clockAfter > 0 ? settings.clockAfter : 30) * 1000UL;
     return idle >= after ? Face::Aod : Face::Eyes;
   }
-  if (settings.screenTimeout > 0 && idle >= (uint32_t)settings.screenTimeout * 1000UL) return Face::Off;
+  int tout = effTimeout();
+  if (tout > 0 && idle >= (uint32_t)tout * 1000UL) return Face::Off;
   // clock only once the time is known - without Wi-Fi the eyes just keep going
   if (settings.clockAfter > 0 && idle >= (uint32_t)settings.clockAfter * 1000UL && timeValid()) return Face::Clock;
   return Face::Eyes;
 }
 
 void applySettings() {
-  if (!screenOff) analogWrite(LCD_BL, aodDimmed ? aodDimLevel() : settings.brightness);
+  if (!screenOff) analogWrite(LCD_BL, backlightLevel());
+  if (wifiStarted) wifi.setEnabled(wifiWanted());
   autoCycle       = settings.autoCycle;     // Eyes.h global
   imu.enabled     = true;                   // always detect shakes (they also wake the screen);
                                             // settings.shake decides if they change the expression
@@ -292,11 +309,13 @@ void drawOtaProgress(int pct) {
 const char *statusName = nullptr;
 uint32_t    statusStart = 0, statusUntil = 0;
 
-void showStatus(const char *name, uint32_t ms) {
+// wake = false: only shown if the screen is already on (it never turns the screen on)
+void showStatus(const char *name, uint32_t ms, bool wake = true) {
+  if (!wake && screenOff) return;
   statusName  = name;
   statusStart = millis();
   statusUntil = statusStart + ms;
-  markActivity();
+  if (wake) markActivity();
 }
 
 bool statusActive() { return statusName && (int32_t)(millis() - statusUntil) < 0; }
@@ -344,17 +363,28 @@ bool     pendingCheer = false;
 String   bannerSsid, bannerIp;
 
 void startWifiBanner() {
+  if (screenOff) return;                      // Wi-Fi connecting never wakes the screen
   uint32_t now = millis();
   bannerStart  = (int32_t)(greetUntil - now) > 0 ? greetUntil : now;   // after the greeting
   bannerUntil  = bannerStart + 2800;
   bannerSsid   = WiFi.SSID();
   bannerIp     = WiFi.localIP().toString();
   pendingCheer = true;
-  markActivity();
 }
 
 void cheerUp() {
   eyesEngine.set(eyesEngine.pleasant());
+}
+
+// Internet time (NTP). Started only once Wi-Fi is up: starting it while the network
+// stack doesn't exist yet (IRIS booted with Wi-Fi off) can crash the ESP32 core.
+void startTimeSync() {
+  static bool started = false;
+  if (started) return;
+  started = true;
+  configTzTime(tzFromOffset(weather.snapshot().utcOffset).c_str(),
+               "pool.ntp.org", "time.google.com", "time.cloudflare.com");
+  Log.println("[Time] Internet time sync started");
 }
 
 void applyTimezone(long offset) {
@@ -390,7 +420,7 @@ void onFirmwareChunk(const uint8_t *data, size_t len) {
 
 void scheduleReboot(uint32_t ms) {
   rebootAt = millis() + ms;
-  showStatus("Goodbye", ms + 500);
+  showStatus("Goodbye", ms + 500, false);
 }
 
 // =====================================================================
@@ -402,6 +432,7 @@ const char *wifiStateName() {
     case WifiManager::Link::Connected:  return "connected";
     case WifiManager::Link::Connecting: return "connecting";
     case WifiManager::Link::NoNetworks: return "no_networks";
+    case WifiManager::Link::Off:        return "off";
     default:                            return "disconnected";
   }
 }
@@ -432,6 +463,8 @@ void sendStatus() {
   d["expr"]      = eyesEngine.name(eyesEngine.current);
   d["exprTheme"] = eyesEngine.theme(eyesEngine.current);
   d["screen"]    = screenName();
+  d["saver"]     = batterySaver;
+  d["wifiOn"]    = settings.wifiOn;
   ble.send(d);
 }
 
@@ -467,7 +500,7 @@ void sendSettings() {
   d["aodExpr"]       = settings.aodExpr;
   d["aodEvery"]      = settings.aodEvery;
   d["aodDim"]        = settings.aodDim;
-  d["sleepAfter"]    = settings.sleepAfter;
+  d["wifiOn"]        = settings.wifiOn;
   d["hasPhoto"]      = photo.has();
   ble.send(d);
 }
@@ -627,6 +660,7 @@ void sendDevStatus() {
   d["bat"]      = batt.percent();
   d["batV"]     = batt.volts();
   d["batState"] = batt.stateName();
+  d["saver"]    = batterySaver;
   d["expr"]     = eyesEngine.current;
   d["exprName"] = eyesEngine.name(eyesEngine.current);
   d["screen"]   = screenName();
@@ -679,102 +713,34 @@ void sendLog(uint32_t since) {
 }
 
 // =====================================================================
-//                     DEEP SLEEP (with a Bluetooth "sleep cycle")
+//                          BATTERY SAVER
 // =====================================================================
-// True deep sleep switches the radio off, so a phone could never reach IRIS.
-// Instead IRIS sleeps deeply and wakes every SLEEP_BEACON_INTERVAL_S seconds for
-// SLEEP_BEACON_WINDOW_MS, listening for a paired phone. If the app sends "wake",
-// IRIS starts up normally; otherwise it goes straight back to sleep.
-// The BOOT button also wakes it.
+// Below SAVER_ON_PCT on battery: tell the phone (it shows a notification), show the
+// Low Battery face, then dim the screen, shorten the screen timeout, switch Wi-Fi off
+// and pause the always-on display. Off again once IRIS is charging / on USB.
 
-RTC_DATA_ATTR bool rtcSleeping = false;      // survives deep sleep
-
-void holdBacklightOff() {
-  pinMode(LCD_BL, OUTPUT);
-  digitalWrite(LCD_BL, LOW);
-  gpio_hold_en((gpio_num_t)LCD_BL);           // keep the backlight off while asleep
-  gpio_deep_sleep_hold_en();
-}
-
-void enterDeepSleep(bool displayReady) {
-  rtcSleeping = true;
-  if (displayReady) {
-    gfx->fillScreen(C_BLACK);
-    gfx->flush();
-    panel->displayOff();                      // the screen's own sleep mode
-  }
-  analogWrite(LCD_BL, 0);
-  holdBacklightOff();
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_OFF);
-  Serial.flush();
-  esp_sleep_enable_timer_wakeup((uint64_t)SLEEP_BEACON_INTERVAL_S * 1000000ULL);
-  esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);    // BOOT button
-  esp_deep_sleep_start();
-  for (;;) {}
-}
-
-// "Going to sleep" message, tell the app, then sleep
-void goToSleep(const char *why) {
-  Log.printf("[Sleep] Going to deep sleep (%s)\n", why);
+void sendBatterySaver() {
+  if (!ble.isAuthed()) return;
   JsonDocument d;
-  d["type"] = "sleeping";
-  d["msg"]  = "IRIS went to sleep to save battery";
+  d["type"] = "battery_saver";
+  d["on"]   = batterySaver;
+  d["pct"]  = batt.percent();
   ble.send(d);
-  if (screenOff) {
-    screenOff = false;
-  }
-  analogWrite(LCD_BL, settings.brightness);
-  int sleepy = eyesEngine.find("Sleepy");
-  uint32_t t0 = millis();
-  while (millis() - t0 < 3000) {
-    if (sleepy >= 0) eyesEngine.drawAt(sleepy, millis() - t0);
-    else gfx->fillScreen(C_BLACK);
-    printCentered("Going to sleep...", 196, 1, C_LABEL);
-    gfx->flush();
-    delay(20);
-  }
-  delay(200);
-  enterDeepSleep(true);
 }
 
-// One short listening window during the sleep cycle. Returns only if the app asked to wake.
-void sleepBeaconWindow() {
-  ble.begin(deviceName);
-  uint32_t until = millis() + SLEEP_BEACON_WINDOW_MS;
-  bool extended = false, wake = false;
-  while ((int32_t)(millis() - until) < 0 && !wake) {
-    ble.loop();
-    if (ble.isConnected() && !extended) {     // a phone found us: give it time to log in
-      extended = true;
-      until = millis() + 8000;
-    }
-    JsonDocument in;
-    while (ble.poll(in)) {
-      String cmd = in["cmd"] | "";
-      JsonDocument d;
-      if (cmd == "auth") {
-        bool ok = ble.checkToken(in["token"] | "");
-        d["type"]   = "auth";
-        d["ok"]     = ok;
-        d["asleep"] = true;
-        d["msg"]    = ok ? "IRIS is asleep" : "Pair again with the code";
-        ble.send(d);
-      } else if (cmd == "wake" && ble.isAuthed()) {
-        d["type"] = "ack";
-        d["cmd"]  = "wake";
-        d["ok"]   = true;
-        d["msg"]  = "Waking up...";
-        ble.send(d);
-        wake = true;
-      }
-    }
-    delay(10);
+void setBatterySaver(bool on) {
+  if (on == batterySaver) return;
+  batterySaver = on;
+  Log.printf("[Battery] Saver %s at %d%%\n", on ? "on" : "off", batt.percent());
+  if (on) {
+    showStatus("Low Battery", 4000);            // a battery alert: wakes the screen
+    toast("Battery saver on", 4000);
+  } else {
+    toast("Battery saver off", 2500);
   }
-  if (!wake) enterDeepSleep(false);
-  delay(300);
-  rtcSleeping = false;
-  ESP.restart();                              // start up normally
+  applySettings();                              // brightness, Wi-Fi, always-on
+  sendBatterySaver();
+  sendStatus();
 }
 
 // =====================================================================
@@ -815,7 +781,7 @@ void applySetCommand(JsonDocument &in) {
     settings.aodExpr = in["aodExpr"].as<String>();
   if (in["aodEvery"].is<int>())      settings.aodEvery   = constrain(in["aodEvery"].as<int>(), 5, 3600);
   if (in["aodDim"].is<bool>())       settings.aodDim     = in["aodDim"].as<bool>();
-  if (in["sleepAfter"].is<int>())    settings.sleepAfter = constrain(in["sleepAfter"].as<int>(), 0, 24 * 60);
+  if (in["wifiOn"].is<bool>())       settings.wifiOn     = in["wifiOn"].as<bool>();
   applySettings();
   saveSettings();
   if (themeChanged) {
@@ -847,6 +813,9 @@ void handleDevCommand(const String &cmd, JsonDocument &in) {
     sendAck("reboot", true, "Rebooting...");
     scheduleReboot(1200);
   } else if (cmd == "fw_begin") {
+    if (photo.active()) photo.abortUpload();
+    if (Update.isRunning()) Update.abort();     // an earlier upload that was cut off
+    fwActive = false;
     fwSize = in["size"] | 0;
     String md5 = in["md5"] | "";
     fwGot = 0;
@@ -884,10 +853,12 @@ bool isDevCommand(const String &cmd) {
 
 void handleCommand(JsonDocument &in) {
   String cmd = in["cmd"] | "";
-  // Read-only questions the app asks in the background don't count as activity,
-  // so the clock / always-on display / deep sleep still happen while the app is open.
+  // Read-only questions and background data from the app don't count as activity,
+  // so they never turn the screen on; everything else is a control used in the app.
   static const char *const passive[] = { "status", "info", "list", "get_settings", "themes",
-                                         "log", "dev_status", "expressions", "has_icon", "auth" };
+                                         "log", "dev_status", "expressions", "has_icon", "auth",
+                                         "icon", "time", "wx",
+                                         "notify" };   // notify wakes the screen itself, only if shown
   bool isPassive = false;
   for (const char *p : passive)
     if (cmd == p) isPassive = true;
@@ -913,12 +884,13 @@ void handleCommand(JsonDocument &in) {
                    : (token.length() ? String("Pair again with the code") : String("Wrong code"));
     ble.send(d);
     if (ok) {
-      showStatus("Listening", 1500);
+      showStatus("Listening", 1500, false);   // a phone (re)connecting never wakes the screen
       pendingCheer = false;
       eyesEngine.set(eyesEngine.pleasant());
       sendStatus();
       sendSettings();
       sendList();
+      if (batterySaver) sendBatterySaver();     // so a phone that was away still gets the warning
     }
     return;
   }
@@ -980,19 +952,28 @@ void handleCommand(JsonDocument &in) {
     photo.remove();
     sendAck("photo_delete", true, "Photo removed");
     sendSettings();
-  } else if (cmd == "sleep") {
-    sendAck("sleep", true, "IRIS is going to sleep");
-    delay(100);
-    goToSleep("asked by the app");
+  } else if (cmd == "sleep") {                  // from older apps: deep sleep was removed in 2.2
+    sendAck("sleep", false, "Deep sleep was removed in IRIS 2.2");
   } else if (cmd == "wake") {
     sendAck("wake", true, "IRIS is already awake");
+  } else if (cmd == "time") {                   // the phone's clock (used whenever IRIS isn't on Wi-Fi)
+    bool online = wifi.link() == WifiManager::Link::Connected;
+    if (in["offset"].is<long>() && !online) weather.setOffsetFromPhone(in["offset"].as<long>());
+    uint32_t epoch = in["epoch"] | 0UL;           // seconds since 1970 (fits until 2106)
+    if (epoch > 1700000000UL && (!online || !timeValid())) {
+      struct timeval tv = { (time_t)epoch, 0 };
+      settimeofday(&tv, nullptr);
+    }
+  } else if (cmd == "wx") {                     // location + weather looked up by the phone
+    if (wifi.link() != WifiManager::Link::Connected) weather.setFromPhone(in);
   } else if (cmd == "greet") {
     startGreeting();
     sendAck("greet", true, "Hello!");
   } else if (cmd == "list") {
     sendList();
   } else if (cmd == "scan") {
-    wifi.startScan();
+    if (!wifi.enabled()) sendAck("scan", false, "IRIS's Wi-Fi is switched off");
+    wifi.startScan();                           // (sends an empty list when off)
   } else if (cmd == "add") {
     String ssid = in["ssid"] | "";
     String pass = in["pass"] | "";
@@ -1006,7 +987,8 @@ void handleCommand(JsonDocument &in) {
     }
     wifi.add(ssid, pass);
     wifi.connectTo(ssid);
-    sendAck("add", true, "Saved '" + ssid + "', connecting...");
+    sendAck("add", true, wifi.enabled() ? "Saved '" + ssid + "', connecting..."
+                                        : "Saved '" + ssid + "'. IRIS's Wi-Fi is off, so it will connect when you switch it on");
     sendList();
     toast("Wi-Fi saved");
   } else if (cmd == "delete") {
@@ -1017,10 +999,18 @@ void handleCommand(JsonDocument &in) {
     sendStatus();
   } else if (cmd == "connect") {
     String ssid = in["ssid"] | "";
+    if (!wifi.enabled()) {
+      sendAck("connect", false, "Switch IRIS's Wi-Fi on first");
+      return;
+    }
     wifi.connectTo(ssid);
     sendAck("connect", true, "Connecting to '" + ssid + "'...");
   } else if (cmd == "ota") {
-    if (wifi.link() != WifiManager::Link::Connected) {
+    if (!otaConfigured) {
+      sendAck("ota", false, "Cloud updates aren't set up (OTA_MANIFEST_URL in Config.h)");
+    } else if (!wifi.enabled()) {
+      sendAck("ota", false, "IRIS's Wi-Fi is switched off");
+    } else if (wifi.link() != WifiManager::Link::Connected) {
       sendAck("ota", false, "IRIS is not on Wi-Fi");
     } else {
       ota.requestCheck();
@@ -1117,19 +1107,11 @@ void setup() {
   Serial.setTimeout(20);
   pinMode(BOOT_BTN, INPUT_PULLUP);
 
-  // ---- waking from deep sleep? ----
+  // release the backlight pin in case an older firmware (2.1) held it for deep sleep
   pinMode(LCD_BL, OUTPUT);
-  digitalWrite(LCD_BL, LOW);                 // keep the screen dark until we know
+  digitalWrite(LCD_BL, LOW);
   gpio_hold_dis((gpio_num_t)LCD_BL);
   gpio_deep_sleep_hold_dis();
-  if (rtcSleeping) {
-    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) {
-      deviceName = makeDeviceName();
-      sleepBeaconWindow();                   // back to sleep unless the app said "wake"
-    }
-    rtcSleeping = false;                     // BOOT button: normal start
-    Log.println("[Sleep] Woke up");
-  }
 
   if (!gfx->begin(80000000)) Log.println("Canvas init failed (enable PSRAM?)");
   randomSeed(esp_random());
@@ -1147,7 +1129,10 @@ void setup() {
     WifiManager::Link now = wifi.link();
     if (now != last) {
       if (now == WifiManager::Link::Connected) {
+        startTimeSync();
         startWifiBanner();  // Wi-Fi icon + "Wi-Fi connected", then a happy face
+      } else if (now == WifiManager::Link::Off) {
+        toast("Wi-Fi off", 1500);
       } else if (last == WifiManager::Link::Connected) {
         toast("Wi-Fi lost", 1500);   // brief - the eyes keep running
       }
@@ -1155,12 +1140,12 @@ void setup() {
     }
     sendStatus();
   };
-  wifi.begin(deviceName.c_str());
+  wifi.begin(deviceName.c_str(), wifiWanted());
+  wifiStarted = true;
 
-  // ---- Time (NTP) + location/weather ----
+  // ---- Time zone + location/weather ----
   weather.begin();                                   // loads cached location + time zone
-  configTzTime(tzFromOffset(weather.snapshot().utcOffset).c_str(),
-               "pool.ntp.org", "time.google.com", "time.cloudflare.com");
+  applyTimezone(weather.snapshot().utcOffset);       // internet time (NTP) starts once Wi-Fi connects
 
   // ---- Sensors ----
   imu.begin();
@@ -1172,7 +1157,9 @@ void setup() {
   ble.onFirmwareData = onFirmwareChunk;
   ble.begin(deviceName);
 
-  // ---- Cloud OTA ----
+  // ---- Cloud OTA (only if a real manifest URL is set in Config.h) ----
+  otaConfigured = String(OTA_MANIFEST_URL).indexOf("YOUR_USER") < 0;
+  if (!otaConfigured) Log.println("[OTA] Cloud updates not set up (OTA_MANIFEST_URL)");
   ota.begin(FW_VERSION, OTA_MANIFEST_URL);
   ota.setDeviceType(OTA_DEVICE_TYPE);
   ota.setCheckInterval(OTA_CHECK_INTERVAL_MS);
@@ -1185,7 +1172,7 @@ void setup() {
   ota.onStateChange([](CloudOTA::State s, const String &msg) {
     if (s == CloudOTA::State::Checking) flashStatus("Processing");
     else toast(msg, 3500);
-    if (s == CloudOTA::State::Failed) showStatus("Error", 2000);
+    if (s == CloudOTA::State::Failed) showStatus("Error", 2000, false);   // never wakes the screen
     if (s == CloudOTA::State::Success) flashStatus("Goodbye");
     sendStatus();
   });
@@ -1208,10 +1195,21 @@ void loop() {
   if (digitalRead(BOOT_BTN) == LOW) markActivity();
   wifi.loop();
   ble.loop();
-  static bool wasConnected = false;            // a new Bluetooth connection = a sign of life
+  static bool wasConnected = false;
   if (ble.isConnected() != wasConnected) {
     wasConnected = ble.isConnected();
-    if (wasConnected) lifeSign();
+    if (!wasConnected) {                        // phone gone: cancel any half-finished upload
+      if (fwActive) {
+        fwActive = false;
+        Update.abort();
+        Log.println("[FW] Upload cancelled (phone disconnected)");
+        showStatus("Error", 2000, false);
+      }
+      if (photo.active()) {
+        photo.abortUpload();
+        Log.println("[Photo] Upload cancelled (phone disconnected)");
+      }
+    }
   }
 
   JsonDocument cmd;
@@ -1240,14 +1238,13 @@ void loop() {
   }
   // greet as soon as the location is known; don't wait if there is no Wi-Fi to wait for
   if (greetPending && (weather.takeFirstLocation() || (int32_t)(now - greetDeadline) >= 0 ||
-                       wifi.link() == WifiManager::Link::NoNetworks)) {
+                       wifi.link() == WifiManager::Link::NoNetworks || wifi.link() == WifiManager::Link::Off)) {
     greetPending = false;
     startGreeting();
   }
   if (pendingCheer && (int32_t)(now - bannerUntil) >= 0) {
     pendingCheer = false;
     cheerUp();
-    markActivity();
   }
 
   // ---- status faces from device events ----
@@ -1263,22 +1260,19 @@ void loop() {
     if (batt.state() == Battery::State::Charging) showStatus("Charging", 3000);
     else if (batt.state() == Battery::State::Full) showStatus("Battery Full", 3000);
   }
-  static uint32_t lastLowWarn = 0;
-  if (batt.low() && (lastLowWarn == 0 || now - lastLowWarn > 10UL * 60UL * 1000UL)) {
-    lastLowWarn = now;
-    showStatus("Low Battery", 3000);
-  }
+  // battery saver: on below SAVER_ON_PCT while on battery (after a minute of readings),
+  // off once IRIS has been charging / on USB for 30 s
+  static uint32_t notOnBatterySince = 0;
+  bool onBattery = batt.state() == Battery::State::Discharging;
+  if (onBattery) notOnBatterySince = 0;
+  else if (notOnBatterySince == 0) notOnBatterySince = now ? now : 1;
+  if (!batterySaver && onBattery && now > 60000 && batt.percent() < SAVER_ON_PCT) setBatterySaver(true);
+  else if (batterySaver && !onBattery && now - notOnBatterySince > 30000) setBatterySaver(false);
   // keep the app's battery/status display fresh
   static uint32_t lastStatusPush = 0;
   if (ble.isAuthed() && now - lastStatusPush > 30000) {
     lastStatusPush = now;
     sendStatus();
-  }
-
-  // ---- deep sleep after hours without activity (never with the always-on display) ----
-  if (settings.sleepAfter > 0 && !settings.aodOn && !fwActive && !photo.active() &&
-      now - lastLifeSign > (uint32_t)settings.sleepAfter * 60000UL) {
-    goToSleep("no activity");
   }
 
   bool pinScreen = ble.showPin();
@@ -1305,7 +1299,7 @@ void loop() {
   bool wantDim = face == Face::Aod && settings.aodDim && !greeting && !banner && !pinScreen && !notif && !status;
   if (wantDim != aodDimmed && !screenOff) {
     aodDimmed = wantDim;
-    analogWrite(LCD_BL, aodDimmed ? aodDimLevel() : settings.brightness);
+    analogWrite(LCD_BL, backlightLevel());
   }
 
   // ---- screen off after the timeout ----
@@ -1315,7 +1309,7 @@ void loop() {
       analogWrite(LCD_BL, 0);
       Log.println("[Screen] Off (timeout) - shake to wake");
     }
-    ota.loop();
+    if (otaConfigured) ota.loop();
     delay(20);
     return;
   }
@@ -1358,6 +1352,6 @@ void loop() {
   drawStatusDots();
   gfx->flush();
 
-  ota.loop();            // blocks briefly while checking / updating
+  if (otaConfigured) ota.loop();   // blocks briefly while checking / updating
   delay(10);
 }
