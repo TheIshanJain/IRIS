@@ -2,7 +2,7 @@
 
 > **Latest: IRIS 2.1. Update wirelessly with [IRIS_2.1_GUIDE.md](IRIS_2.1_GUIDE.md).**
 
-> **IRIS 2.0:** the web UI and the device access point were removed; everything is in the Android app now. Start with **[IRIS_2.2_GUIDE.md](IRIS_2.2_GUIDE.md)** (latest update). Sections below about the web UI are out of date.
+> **IRIS 2.0:** the web UI and the device access point were removed; everything is in the Android app now. Start with **[IRIS_2.3_GUIDE.md](IRIS_2.3_GUIDE.md)** (latest update; [2.2](IRIS_2.2_GUIDE.md) before it). Sections below about the web UI are out of date.
 
 > **Android app:** the app is now a native Kotlin app in `android_app/`. Follow **[APP_GUIDE.md](APP_GUIDE.md)** to build and install it. (The older Flutter `mobile_app` folder was removed; any mention of it below is out of date.)
 

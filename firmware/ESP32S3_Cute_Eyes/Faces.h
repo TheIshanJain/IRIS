@@ -120,7 +120,12 @@ void drawClockClassic(const WeatherData &w) {
 // ---------------------------------------------------------------------------
 uint8_t fitSize(const String &s, uint8_t preferred, int maxW);   // defined below
 
-enum ClockStyle { CLOCK_CLASSIC, CLOCK_ANALOG, CLOCK_ORBIT, CLOCK_WORDS, CLOCK_EYES, CLOCK_PHOTO, CLOCK_COUNT };
+enum ClockStyle { CLOCK_CLASSIC, CLOCK_ANALOG, CLOCK_ORBIT, CLOCK_WORDS, CLOCK_EYES, CLOCK_PHOTO,
+                  CLOCK_SEGMENT, CLOCK_BINARY, CLOCK_RINGS, CLOCK_SCOPE, CLOCK_PIXEL, CLOCK_GIF,   // 2.3
+                  CLOCK_COUNT };
+const char *const CLOCK_NAMES[CLOCK_COUNT] = { "Classic", "Analog", "Orbit", "Words", "Eye Clock", "My photo",
+                                               "LED Segments", "Binary", "Rings", "Oscilloscope", "Retro Pixel", "My GIF" };
+static_assert(CLOCK_COUNT == NUM_CLOCK_STYLES, "update NUM_CLOCK_STYLES in Config.h");
 
 static bool clockNow(struct tm &t) {
   time_t now = time(nullptr);
@@ -292,14 +297,193 @@ void drawClockPhoto(const WeatherData &w) {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+//  2.3 clock styles: LED Segments, Binary, Rings, Oscilloscope, Retro Pixel, My GIF
+// ---------------------------------------------------------------------------
+
+// One 7-segment digit, top-left at x,y. Unlit segments are drawn dim like a real LED display.
+static void segDigit(int x, int y, int w, int h, int th, int d, uint16_t on, uint16_t off) {
+  static const uint8_t SEG[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };   // gfedcba
+  uint8_t m = (d >= 0 && d <= 9) ? SEG[d] : 0;
+  int hh = h / 2;
+  auto hseg = [&](int bit, int yy) { gfx->fillRoundRect(x + th, yy, w - 2 * th, th, th / 2, (m >> bit) & 1 ? on : off); };
+  auto vseg = [&](int bit, int xx, int yy) { gfx->fillRoundRect(xx, yy + th / 2, th, hh - th, th / 2, (m >> bit) & 1 ? on : off); };
+  hseg(0, y);                       // a
+  vseg(1, x + w - th, y);           // b
+  vseg(2, x + w - th, y + hh);      // c
+  hseg(3, y + h - th);              // d
+  vseg(4, x, y + hh);               // e
+  vseg(5, x, y);                    // f
+  hseg(6, y + hh - th / 2);         // g
+}
+
+void drawClockSegment(const WeatherData &w) {
+  struct tm t;
+  bool ok = clockNow(t);
+  const uint16_t on = MK_RGB(255, 50, 60), off = MK_RGB(40, 8, 12);
+  int digits[4] = { ok ? t.tm_hour / 10 : -1, ok ? t.tm_hour % 10 : -1, ok ? t.tm_min / 10 : -1, ok ? t.tm_min % 10 : -1 };
+  const int dw = 38, dh = 70, th = 8, y = 82;
+  const int xs[4] = { 26, 70, 132, 176 };
+  for (int i = 0; i < 4; i++) segDigit(xs[i], y, dw, dh, th, digits[i], on, off);
+  bool colon = !ok || (t.tm_sec % 2 == 0);
+  gfx->fillRoundRect(115, y + 18, 10, 10, 3, colon ? on : off);
+  gfx->fillRoundRect(115, y + 44, 10, 10, 3, colon ? on : off);
+  if (ok) {
+    char buf[16];
+    strftime(buf, sizeof(buf), "%a %d %b", &t);
+    String d = buf;
+    d.toUpperCase();
+    printCentered(d, 52, 2, MK_RGB(150, 40, 50));
+    char sec[4];
+    snprintf(sec, sizeof(sec), "%02d", t.tm_sec);
+    printCentered(sec, 166, 2, MK_RGB(150, 40, 50));
+  }
+}
+
+void drawClockBinary(const WeatherData &w) {
+  struct tm t;
+  bool ok = clockNow(t);
+  int vals[6] = { t.tm_hour / 10, t.tm_hour % 10, t.tm_min / 10, t.tm_min % 10, t.tm_sec / 10, t.tm_sec % 10 };
+  const int bits[6] = { 2, 4, 3, 4, 3, 4 };
+  const uint16_t cols[3] = { C_CYAN, C_PINK, C_GOLD };
+  for (int c = 0; c < 6; c++) {
+    int x = 50 + c * 28 + (c / 2) * 6;
+    for (int b = 0; b < 4; b++) {
+      int y = 146 - b * 26;
+      if (b >= bits[c]) continue;
+      bool lit = ok && ((vals[c] >> b) & 1);
+      if (lit) gfx->fillCircle(x, y, 10, cols[c / 2]);
+      else gfx->drawCircle(x, y, 10, C_DIM);
+    }
+  }
+  if (ok) {
+    char buf[12];
+    strftime(buf, sizeof(buf), "%H:%M:%S", &t);
+    printCentered(buf, 172, 2, C_LABEL);
+  }
+  printCentered("8 4 2 1", 40, 1, C_DIM);
+}
+
+void drawClockRings(const WeatherData &w) {
+  struct tm t;
+  bool ok = clockNow(t);
+  gfx->fillArc(MID_X, 120, 116, 104, 0, 360, MK_RGB(40, 12, 24));
+  gfx->fillArc(MID_X, 120, 98, 86, 0, 360, MK_RGB(10, 36, 20));
+  gfx->fillArc(MID_X, 120, 80, 68, 0, 360, MK_RGB(8, 26, 40));
+  if (ok) {
+    float h = (t.tm_hour % 12 + t.tm_min / 60.0f) / 12.0f;
+    float m = (t.tm_min + t.tm_sec / 60.0f) / 60.0f;
+    float s = t.tm_sec / 60.0f;
+    if (h > 0.003f) gfx->fillArc(MID_X, 120, 116, 104, 270, 270 + h * 360, C_PINK);
+    if (m > 0.003f) gfx->fillArc(MID_X, 120, 98, 86, 270, 270 + m * 360, C_GREEN);
+    if (s > 0.003f) gfx->fillArc(MID_X, 120, 80, 68, 270, 270 + s * 360, C_CYAN);
+    char hm[6];
+    strftime(hm, sizeof(hm), "%H:%M", &t);
+    printCentered(hm, 104, 4, C_WHITE);
+    if (w.haveWeather) printCentered(String((int)lroundf(w.temp)) + " C", 142, 1, C_LABEL);
+  } else {
+    printCentered("--:--", 104, 4, C_DIM);
+  }
+}
+
+void drawClockScope(const WeatherData &w) {
+  struct tm t;
+  bool ok = clockNow(t);
+  const uint16_t grid = MK_RGB(15, 60, 30), trace = MK_RGB(80, 255, 120);
+  gfx->fillCircle(MID_X, 120, 119, MK_RGB(4, 18, 10));
+  for (int x = 0; x < 240; x += 24) gfx->drawFastVLine(x, 0, 240, grid);
+  for (int y = 0; y < 240; y += 24) gfx->drawFastHLine(0, y, 240, grid);
+  gfx->drawFastHLine(0, 156, 240, MK_RGB(30, 110, 55));
+  // the trace: its frequency follows the seconds, its height the minutes
+  float amp = 8 + (ok ? t.tm_min : 30) * 0.35f;
+  float f = 0.03f + (ok ? t.tm_sec : 0) * 0.0025f;
+  float ph = millis() * 0.006f;
+  int lastY = 156;
+  for (int x = 0; x <= 240; x += 3) {
+    int y = 156 + (int)(sinf(x * f + ph) * amp);
+    if (x > 0) {
+      gfx->drawLine(x - 3, lastY, x, y, trace);
+      gfx->drawLine(x - 3, lastY + 1, x, y + 1, trace);
+    }
+    lastY = y;
+  }
+  if (ok) {
+    char hm[6];
+    strftime(hm, sizeof(hm), "%H:%M", &t);
+    printCentered(hm, 66, 5, trace);
+    char info[24];
+    snprintf(info, sizeof(info), "CH1  %02ds  AUTO", t.tm_sec);
+    printCentered(info, 112, 1, MK_RGB(60, 180, 90));
+  } else {
+    printCentered("NO SIGNAL", 80, 2, trace);
+  }
+}
+
+static const uint8_t PIX_FONT[10][5] = {      // 3x5 digits, one row per byte (bits 2..0)
+  { 7, 5, 5, 5, 7 }, { 2, 6, 2, 2, 7 }, { 7, 1, 7, 4, 7 }, { 7, 1, 7, 1, 7 }, { 5, 5, 7, 1, 1 },
+  { 7, 4, 7, 1, 7 }, { 7, 4, 7, 5, 7 }, { 7, 1, 1, 1, 1 }, { 7, 5, 7, 5, 7 }, { 7, 5, 7, 1, 7 },
+};
+static void pixDigit(int x, int y, int d, int px, uint16_t col) {
+  if (d < 0 || d > 9) return;
+  for (int r = 0; r < 5; r++)
+    for (int c = 0; c < 3; c++)
+      if (PIX_FONT[d][r] & (4 >> c)) gfx->fillRect(x + c * px, y + r * px, px - 2, px - 2, col);
+}
+
+void drawClockPixel(const WeatherData &w) {
+  struct tm t;
+  bool ok = clockNow(t);
+  const uint16_t amber = MK_RGB(255, 176, 0), dim = MK_RGB(60, 40, 0);
+  int d[4] = { t.tm_hour / 10, t.tm_hour % 10, t.tm_min / 10, t.tm_min % 10 };
+  const int px = 10, y = 92;
+  const int xs[4] = { 22, 62, 128, 168 };
+  for (int i = 0; i < 4; i++) {
+    if (ok) pixDigit(xs[i], y, d[i], px, amber);
+    else pixDigit(xs[i], y, 8, px, dim);
+  }
+  if (!ok || t.tm_sec % 2 == 0) {
+    gfx->fillRect(108, y + 12, 8, 8, amber);
+    gfx->fillRect(108, y + 32, 8, 8, amber);
+  }
+  if (ok) {                                         // seconds as a row of pixel blocks
+    for (int i = 0; i < 12; i++) gfx->fillRect(46 + i * 12, 160, 10, 6, i <= t.tm_sec / 5 ? amber : dim);
+    char buf[12];
+    strftime(buf, sizeof(buf), "%d.%m.%Y", &t);
+    printCentered(buf, 60, 1, amber);
+  }
+  for (int yy = 0; yy < 240; yy += 3) gfx->drawFastHLine(0, yy, 240, C_BLACK);   // CRT scanlines
+}
+
+void drawClockGif(const WeatherData &w) {
+  if (!anim.has()) {                                // no GIF yet: fall back to the photo / classic face
+    drawClockPhoto(w);
+    return;
+  }
+  anim.draw();
+  struct tm t;
+  if (clockNow(t)) {
+    char hm[6];
+    strftime(hm, sizeof(hm), "%H:%M", &t);
+    gfx->fillRoundRect(70, 172, 100, 36, 18, MK_RGB(10, 12, 24));
+    printCentered(hm, 179, 3, C_WHITE);
+  }
+}
+
 void drawClockFace(const WeatherData &w, int style) {
   switch (style) {
-    case CLOCK_ANALOG: drawClockAnalog(w); break;
-    case CLOCK_ORBIT:  drawClockOrbit(w);  break;
-    case CLOCK_WORDS:  drawClockWords(w);  break;
-    case CLOCK_EYES:   drawClockEyes(w);   break;
-    case CLOCK_PHOTO:  drawClockPhoto(w);  break;
-    default:           drawClockClassic(w); break;
+    case CLOCK_ANALOG:  drawClockAnalog(w);  break;
+    case CLOCK_ORBIT:   drawClockOrbit(w);   break;
+    case CLOCK_WORDS:   drawClockWords(w);   break;
+    case CLOCK_EYES:    drawClockEyes(w);    break;
+    case CLOCK_PHOTO:   drawClockPhoto(w);   break;
+    case CLOCK_SEGMENT: drawClockSegment(w); break;
+    case CLOCK_BINARY:  drawClockBinary(w);  break;
+    case CLOCK_RINGS:   drawClockRings(w);   break;
+    case CLOCK_SCOPE:   drawClockScope(w);   break;
+    case CLOCK_PIXEL:   drawClockPixel(w);   break;
+    case CLOCK_GIF:     drawClockGif(w);     break;
+    default:            drawClockClassic(w); break;
   }
 }
 
@@ -328,17 +512,30 @@ String timeOfDayLine() {
 void drawGreeting(uint32_t t, const String &word, const String &name, const String &sub) {
   // Message only - no eyes. Each line fades in and glides up a little, one after another.
   auto fade = [&](int32_t startMs) { return constrain(((int32_t)t - startMs) / 450.0f, 0.0f, 1.0f); };
-  float k1 = fade(0), k2 = fade(350), k3 = fade(900);
+  float k1 = fade(0), k2 = fade(350), k3 = fade(900), kx = fade(200);
   bool hasName = name.length() > 0;
 
-  String line1 = hasName ? word + "," : word + "!";
-  int y1 = hasName ? 80 : 104;
+  // "word\nextra": the extra word gets its own line right under the greeting (Delhi)
+  String w1 = word, extra;
+  int nl = word.indexOf('\n');
+  if (nl >= 0) {
+    w1 = word.substring(0, nl);
+    extra = word.substring(nl + 1);
+  }
+  bool hasExtra = extra.length() > 0;
+
+  String line1 = hasName || hasExtra ? w1 + "," : w1 + "!";
+  int y1 = hasExtra ? 58 : (hasName ? 80 : 104);
   printCentered(line1, y1 + (int)((1 - k1) * 10), fitSize(line1, 3, 200), scaled(70, 225, 255, k1));
+  if (hasExtra) {
+    String lx = hasName ? extra : extra + "!";
+    printCentered(lx, 92 + (int)((1 - kx) * 10), fitSize(lx, 3, 200), scaled(255, 200, 60, kx));
+  }
   if (hasName) {
     String line2 = name + "!";
-    printCentered(line2, 118 + (int)((1 - k2) * 10), fitSize(line2, 4, 196), scaled(255, 80, 140, k2));
+    printCentered(line2, (hasExtra ? 130 : 118) + (int)((1 - k2) * 10), fitSize(line2, 4, 196), scaled(255, 80, 140, k2));
   }
-  if (k3 > 0) printCentered(sub, 172, 1, scaled(150, 156, 180, k3));
+  if (k3 > 0) printCentered(sub, hasExtra ? 180 : 172, 1, scaled(150, 156, 180, k3));
 }
 
 // ---------------------------------------------------------------------------

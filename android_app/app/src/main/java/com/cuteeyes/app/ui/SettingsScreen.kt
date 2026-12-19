@@ -186,6 +186,8 @@ fun SettingsScreen() {
         item { ClockStyleCard(cur) }
         item { AlwaysOnCard(cur) }
         item { PhotoCard(cur) }
+        item { MenuCard(cur) }
+        item { MusicCard() }
 
         // ------------------------------------------------ shake
         item { SectionTitle("Shake") }

@@ -78,7 +78,7 @@ class IrisService : Service() {
         private const val ALERT_ID = 8
 
         /** A normal (dismissable) phone notification, e.g. "IRIS battery low". */
-        fun alert(context: Context, title: String, text: String) {
+        fun alert(context: Context, title: String, text: String, id: Int = ALERT_ID) {
             try {
                 val nm = context.getSystemService(NotificationManager::class.java)
                 if (!nm.areNotificationsEnabled()) return
@@ -94,7 +94,7 @@ class IrisService : Service() {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
                 nm.notify(
-                    ALERT_ID,
+                    id,
                     NotificationCompat.Builder(context, ALERT_CHANNEL)
                         .setSmallIcon(R.drawable.ic_stat_iris)
                         .setContentTitle(title)

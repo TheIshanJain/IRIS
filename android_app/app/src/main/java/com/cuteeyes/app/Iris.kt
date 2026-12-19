@@ -67,6 +67,7 @@ data class DeviceSettings(
     val eyeTheme: Int = 1, val notifyOn: Boolean = true, val notifySecs: Int = 8, val city: String = "",
     val clockStyle: Int = 0, val aodOn: Boolean = false, val aodMode: Int = 0, val aodExpr: String = "Happy",
     val aodEvery: Int = 30, val aodDim: Boolean = true, val wifiOn: Boolean = true, val hasPhoto: Boolean = false,
+    val hasGif: Boolean = false, val navDir: Int = 0,
 ) {
     companion object {
         fun from(o: JSONObject) = DeviceSettings(
@@ -80,6 +81,7 @@ data class DeviceSettings(
             aodExpr = o.optString("aodExpr", "Happy"), aodEvery = o.optInt("aodEvery", 30),
             aodDim = o.optBoolean("aodDim", true), wifiOn = o.optBoolean("wifiOn", true),
             hasPhoto = o.optBoolean("hasPhoto"),
+            hasGif = o.optBoolean("hasGif"), navDir = o.optInt("navDir", 0),
         )
     }
 }
@@ -142,6 +144,18 @@ object Iris {
     val logs = MutableStateFlow<List<String>>(emptyList())
     val fwProgress = MutableStateFlow<Float?>(null)
     val photoProgress = MutableStateFlow<Float?>(null)
+
+    // GIF (2.3): prepared on the phone (with a preview), then sent
+    val gifBusy = MutableStateFlow(false)
+    val gifPrepared = MutableStateFlow<GifMaker.Result?>(null)
+    val gifOnIris = MutableStateFlow<GifMaker.Result?>(null)
+    val gifProgress = MutableStateFlow<Float?>(null)
+
+    // music + beats + calls (2.3)
+    val beatSync = MutableStateFlow(false)
+    private var musicOn = false
+    private var musicSynced = false
+    private var callKey: String? = null
     val photoPreview = MutableStateFlow<Bitmap?>(null)
 
     /** Short messages for the snackbar. */
@@ -170,6 +184,7 @@ object Iris {
         appContext = context.applicationContext
         prefs = appContext.getSharedPreferences("iris", Context.MODE_PRIVATE)
         appThemeId.value = prefs.getString("appTheme", "neon") ?: "neon"
+        beatSync.value = prefs.getBoolean("beat_sync", false)
         ble = BleClient(appContext, scope)
 
         scope.launch { ble.lines.collect { handleLine(it) } }
@@ -324,6 +339,7 @@ object Iris {
         IrisService.start(appContext)
         lastTimeSent = 0L                    // the first status report sends the phone's time...
         lastWxSent = 0L                      // ...and the weather, if IRIS is offline
+        musicSynced = false                  // ...and whether music is playing
         refreshAll()
     }
 
@@ -338,6 +354,10 @@ object Iris {
     /** Called for every status report (on connect and every 30 s). */
     private fun keepPhoneDataFresh(s: DeviceStatus) {
         if (!firmwareAtLeast(s.firmware, 2, 2)) return      // older IRIS firmware doesn't know these
+        if (!musicSynced && firmwareAtLeast(s.firmware, 2, 3)) {
+            musicSynced = true
+            if (musicOn) send(cmd("music").put("on", true))
+        }
         val now = System.currentTimeMillis()
         if (now - lastTimeSent > 30 * 60_000L) sendTime()
         // IRIS can't get the weather itself: look it up on the phone every 15 minutes
@@ -398,6 +418,7 @@ object Iris {
                 if (before != null && !s.online && (before.online || (s.wifiOff && !before.wifiOff))) lastWxSent = 0L   // IRIS just went offline
                 keepPhoneDataFresh(s)
             }
+            "focus" -> onFocusEvent(o.optString("event"), o.optInt("min"))
             "battery_saver" -> {
                 val on = o.optBoolean("on")
                 val pct = o.optInt("pct", -1)
@@ -524,6 +545,7 @@ object Iris {
                 "aodEvery" -> s.copy(aodEvery = value as Int)
                 "aodDim" -> s.copy(aodDim = value as Boolean)
                 "wifiOn" -> s.copy(wifiOn = value as Boolean)
+                "navDir" -> s.copy(navDir = value as Int)
                 else -> s
             }
         }
@@ -671,6 +693,129 @@ object Iris {
         }
     }
 
+    // ------------------------------------------------------------ GIF (2.3)
+
+    /** Read and convert a GIF on the phone; the preview appears in Settings -> My GIF. */
+    fun prepareGif(uri: Uri) {
+        scope.launch {
+            gifBusy.value = true
+            gifPrepared.value = null
+            val r = withContext(Dispatchers.Default) {
+                try {
+                    val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        val b = input.readBytes()
+                        if (b.size > 20_000_000) null else b
+                    }
+                    bytes?.let { GifMaker.make(it) }
+                } catch (e: Exception) {
+                    null
+                } catch (e: OutOfMemoryError) {
+                    null
+                }
+            }
+            gifBusy.value = false
+            if (r == null) say("Couldn't read that GIF - try a smaller one")
+            else gifPrepared.value = r
+        }
+    }
+
+    fun sendPreparedGif() {
+        val r = gifPrepared.value ?: return
+        scope.launch {
+            if (stage.value != Stage.Ready) {
+                say("Connect to IRIS first")
+                return@launch
+            }
+            if (!firmwareAtLeast(status.value?.firmware.orEmpty(), 2, 3)) {
+                say("Update IRIS to 2.3 to use GIFs")
+                return@launch
+            }
+            val bytes = r.file
+            gifProgress.value = 0f
+            val begin = awaitAck("gif_begin", cmd("gif_begin").put("size", bytes.size), 10_000)
+            if (begin == null || !begin.optBoolean("ok")) {
+                gifProgress.value = null
+                say(begin?.optString("msg") ?: "IRIS didn't answer")
+                return@launch
+            }
+            ble.setHighSpeed(true)
+            delay(300)
+            val chunk = ble.chunkSize
+            var off = 0
+            while (off < bytes.size) {
+                val end = minOf(off + chunk, bytes.size)
+                if (!ble.sendFirmware(bytes.copyOfRange(off, end))) {
+                    ble.setHighSpeed(false)
+                    gifProgress.value = null
+                    send(cmd("gif_abort"))
+                    say("GIF transfer interrupted - try again")
+                    return@launch
+                }
+                off = end
+                gifProgress.value = off.toFloat() / bytes.size
+            }
+            ble.setHighSpeed(false)
+            val done = awaitAck("gif_end", cmd("gif_end"), 30_000)
+            gifProgress.value = null
+            if (done?.optBoolean("ok") == true) {
+                gifOnIris.value = r
+                gifPrepared.value = null
+            }
+            say(done?.optString("msg") ?: "No answer from IRIS")
+        }
+    }
+
+    fun deleteGif() {
+        send(cmd("gif_delete"))
+        gifOnIris.value = null
+    }
+
+    // ------------------------------------------------------------ music, beats, calls (2.3)
+
+    fun setBeatSync(on: Boolean) {
+        prefs.edit().putBoolean("beat_sync", on).apply()
+        beatSync.value = on
+        MusicWatcher.refresh()
+    }
+
+    /** From MusicWatcher: music started / stopped on the phone. */
+    fun onMusic(on: Boolean) {
+        musicOn = on
+        val fw = status.value?.firmware.orEmpty()
+        if (stage.value == Stage.Ready && firmwareAtLeast(fw, 2, 3)) send(cmd("music").put("on", on))
+    }
+
+    /** From MusicWatcher: one beat. Sent quietly (no error messages). */
+    fun sendBeat() {
+        if (stage.value != Stage.Ready || !musicSynced) return
+        scope.launch { ble.send(cmd("beat").toString()) }
+    }
+
+    /** From the notification listener: a phone or app call is ringing. */
+    fun onIncomingCall(key: String, from: String, app: String) {
+        if (!forwardNotifications || stage.value != Stage.Ready) return
+        if (!firmwareAtLeast(status.value?.firmware.orEmpty(), 2, 3)) return
+        if (callKey == key) return
+        callKey = key
+        send(cmd("call").put("from", plain(from).take(30)).put("app", plain(app).take(24)))
+    }
+
+    fun onCallEnded(key: String) {
+        if (key != callKey) return
+        callKey = null
+        if (stage.value == Stage.Ready) scope.launch { ble.send(cmd("call_end").toString()) }
+    }
+
+    private fun onFocusEvent(event: String, minutes: Int) {
+        when (event) {
+            "start" -> say("Focus timer started: $minutes minutes")
+            "break" -> IrisService.alert(appContext, "Break time!", "Take 5 minutes. IRIS will tell you when to get back to it.", 9)
+            "resume" -> IrisService.alert(appContext, "Back to focus", "Break's over - IRIS is counting again.", 9)
+            "done" -> IrisService.alert(appContext, "Focus session done", "$minutes minutes of focus. Nice work!", 9)
+            "stopped" -> say("Focus timer stopped")
+        }
+    }
+
     fun deletePhoto() {
         send(cmd("photo_delete"))
         photoPreview.value = null
@@ -748,6 +893,7 @@ object Iris {
         val n = sbn.notification ?: return
         if (sbn.isOngoing || (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         when (n.category) {
+            Notification.CATEGORY_CALL,                                    // calls get their own screen (2.3)
             Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_PROGRESS,
             Notification.CATEGORY_SERVICE, Notification.CATEGORY_SYSTEM -> return
         }

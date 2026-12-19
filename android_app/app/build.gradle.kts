@@ -14,7 +14,7 @@ android {
         targetSdk = 34
         // Each cloud build gets a higher number automatically, so updates install cleanly
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "2.2.$versionCode"
+        versionName = "2.3.$versionCode"
     }
 
     // One fixed key signs every build, so a new APK installs over the old one.

@@ -219,6 +219,10 @@ private fun DevArea() {
                                 InfoRow("Jolts counted", o.optInt("peaks").toString() + "  (3 quick jolts = 1 shake)")
                                 InfoRow("Rotation", "%.0f °/s".format(o.optDouble("gyro", 0.0)))
                                 InfoRow("Data format", o.optString("imuOrder", "-"))
+                                if (o.has("flicks")) {
+                                    InfoRow("Menu tilt (lateral)", "%+.2f g".format(o.optDouble("lat", 0.0)))
+                                    InfoRow("Menu flicks", o.optInt("flicks").toString() + "  (only counted while the menu is open)")
+                                }
                             }
                         }
                     }

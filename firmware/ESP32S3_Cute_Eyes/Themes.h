@@ -2,6 +2,7 @@
  * Themes.h - eye expression themes (chosen in the IRIS app).
  *
  *   Selectable (one at a time): Basic Emotions | Playful & Cute | Animated Styles | Special Themes
+ *                               | Retro Pixel | Maker Lab | Kawaii | Synthwave   (the last four: ThemesNew.h)
  *   Status only:                Interaction & Status - used by the device itself to show
  *                               connecting, charging, battery full/low, errors, notifications...
  *
@@ -13,17 +14,24 @@
  */
 #pragma once
 
-enum ThemeId : uint8_t { TH_BASIC, TH_PLAYFUL, TH_ANIMATED, TH_SPECIAL, TH_STATUS, TH_COUNT };
+// New themes are added after TH_STATUS so the numbers saved on IRIS keep their meaning
+enum ThemeId : uint8_t { TH_BASIC, TH_PLAYFUL, TH_ANIMATED, TH_SPECIAL, TH_STATUS,
+                         TH_RETRO, TH_MAKER, TH_KAWAII, TH_SYNTH, TH_COUNT };
 
 const char *const THEME_NAMES[TH_COUNT] = {
-  "Basic Emotions", "Playful & Cute", "Animated Styles", "Special Themes", "Interaction & Status"
+  "Basic Emotions", "Playful & Cute", "Animated Styles", "Special Themes", "Interaction & Status",
+  "Retro Pixel", "Maker Lab", "Kawaii", "Synthwave"
 };
 const char *const THEME_DESC[TH_COUNT] = {
   "Core expressions for everyday use",
   "Fun expressions for a friendly desk buddy",
   "Stylish animated patterns for more personality",
   "Themed styles for different moods or modes",
-  "Useful states for real-world interaction"
+  "Useful states for real-world interaction",
+  "Chunky 8-bit eyes on an old CRT",
+  "Electronics moods: debugging, compiling, short circuits",
+  "Extra cute: sparkly, UwU, pleading, smug",
+  "80s neon: sunsets, lasers, cassettes, equalizers"
 };
 #define THEME_DEFAULT      TH_PLAYFUL             // same as before: the original set
 #define THEME_DEFAULT_MASK (1 << TH_PLAYFUL)
@@ -667,6 +675,8 @@ void xGoodbye(uint32_t t) {
   roundArc(192, 150, 26, 3, 305 + w, 365 + w, T_DIMCYAN);
 }
 
+#include "ThemesNew.h"      // Retro Pixel, Maker Lab, Kawaii, Synthwave
+
 // =====================================================================
 //                              ENGINE
 // =====================================================================
@@ -706,15 +716,35 @@ const ThemedExpr NEW_EXPRESSIONS[] = {
   { "Battery Full", TH_STATUS, xBatteryFull },
   { "Error", TH_STATUS, xError },           { "Greeting", TH_STATUS, xGreeting },
   { "Goodbye", TH_STATUS, xGoodbye },
+
+  { "Retro Neutral", TH_RETRO, xRetroNeutral }, { "Retro Happy", TH_RETRO, xRetroHappy },
+  { "Retro Love", TH_RETRO, xRetroLove },       { "Retro Angry", TH_RETRO, xRetroAngry },
+  { "Retro Sad", TH_RETRO, xRetroSad },         { "Retro KO", TH_RETRO, xRetroKO },
+  { "Retro Sleepy", TH_RETRO, xRetroSleepy },   { "Retro Wow", TH_RETRO, xRetroWow },
+
+  { "Debugging", TH_MAKER, xDebugging },        { "Compiling", TH_MAKER, xCompiling },
+  { "Overheating", TH_MAKER, xOverheating },    { "Short Circuit", TH_MAKER, xShortCircuit },
+  { "Eureka", TH_MAKER, xEureka },              { "Scope Eyes", TH_MAKER, xScopeEyes },
+  { "LED Blink", TH_MAKER, xLedBlink },         { "Low Voltage", TH_MAKER, xLowVoltage },
+
+  { "Sparkly", TH_KAWAII, xSparkly },           { "UwU", TH_KAWAII, xUwu },
+  { "Starry", TH_KAWAII, xStarry },             { "Pleading", TH_KAWAII, xPleading },
+  { "Smug", TH_KAWAII, xSmug },                 { ">_<", TH_KAWAII, xSqueeze },
+  { "Heart Pop", TH_KAWAII, xHeartPop },        { "Sleepy Bubble", TH_KAWAII, xSleepyBubble },
+
+  { "Sunset Eyes", TH_SYNTH, xSunsetEyes },     { "Neon Grid", TH_SYNTH, xNeonGrid },
+  { "Laser", TH_SYNTH, xLaser },                { "Vapor", TH_SYNTH, xVapor },
+  { "Cassette", TH_SYNTH, xCassette },          { "Equalizer", TH_SYNTH, xEqualizer },
+  { "Night Drive", TH_SYNTH, xNightDrive },     { "Neon Heart", TH_SYNTH, xNeonHeart },
 };
 
-#define MAX_EXPRESSIONS 64
+#define MAX_EXPRESSIONS 96
 
 class EyeEngine {
 public:
   int      current = 0;
   uint32_t start   = 0;
-  uint8_t  mask    = THEME_DEFAULT_MASK;
+  uint16_t mask    = THEME_DEFAULT_MASK;
 
   // Playful & Cute first (taken straight from Eyes.h), then the new themes
   void begin() {
@@ -796,6 +826,10 @@ public:
       { "Happy Wiggle", "Sparkle", "Rainbow", "Heartbeat", "Breathing", "Happy Wiggle" },
       { "Heart Sparkle", "Cool", "Anime", "Galaxy", "XOXO", "Robot" },
       { "Greeting", "Idle", "Greeting", "Idle", "Greeting", "Idle" },
+      { "Retro Happy", "Retro Love", "Retro Wow", "Retro Happy", "Retro Love", "Retro Neutral" },
+      { "Eureka", "LED Blink", "Scope Eyes", "Eureka", "Compiling", "Debugging" },
+      { "Sparkly", "UwU", "Starry", "Heart Pop", "Sparkly", "Smug" },
+      { "Sunset Eyes", "Neon Heart", "Equalizer", "Cassette", "Neon Grid", "Sunset Eyes" },
     };
     int i = find(happy[selectedTheme()][random(6)]);
     return i >= 0 ? i : firstEnabled();
@@ -817,13 +851,8 @@ public:
     _items[current].draw(t);
   }
 
-  // Same as eyesHandleInput() in Eyes.h: BOOT = next, Serial number = pick, 0 = auto
+  // Serial number = pick, 0 = auto.  (The BOOT button opens IRIS's menu since 2.3: Menu.h)
   void handleInput() {
-    static bool lastBtn = HIGH;
-    bool btn = digitalRead(BOOT_BTN);
-    if (lastBtn == HIGH && btn == LOW) next();
-    lastBtn = btn;
-
     if (Serial.available()) {
       int n = Serial.parseInt();
       while (Serial.available()) Serial.read();

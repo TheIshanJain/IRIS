@@ -6,7 +6,8 @@
 
 // ===================== Firmware identity =====================
 // Bump this every time you publish an OTA update (must be higher than the last one).
-#define FW_VERSION        "2.2.0"
+#define FW_VERSION        "2.3.0"
+#define NUM_CLOCK_STYLES  12        // clock faces (see ClockStyle in Faces.h)
 
 // Devices only accept OTA manifests whose "device" field matches this.
 #define OTA_DEVICE_TYPE   "cute-eyes-s3"

@@ -69,6 +69,18 @@ public:
   volatile uint32_t shakeCount = 0;
   volatile uint32_t peakCount = 0;     // every single jolt (handy for testing in Developer)
 
+  // ---- menu navigation (Menu.h): a single sideways flick, left or right ----
+  // While navMode is on, shakes aren't reported; flicks are (takeFlick()).
+  volatile bool navMode = false;
+  int  navDir = 0;                     // which way is "right": 0 X, 1 X reversed, 2 Y, 3 Y reversed (app setting)
+  int  takeFlick() {                   // -1 left, +1 right, 0 none (called from the main loop)
+    int d = _flick;
+    _flick = 0;
+    return d;
+  }
+  float lateral() const { return _lat; }
+  volatile uint32_t flickCount = 0;
+
 private:
   static constexpr uint8_t REG_WHO_AM_I = 0x00;
   static constexpr uint8_t REG_CTRL1    = 0x02;
@@ -120,6 +132,11 @@ private:
       float x = word(b) / ACC_LSB_PER_G, y = word(b + 2) / ACC_LSB_PER_G, z = word(b + 4) / ACC_LSB_PER_G;
       float gx = word(b + 6) / GYR_LSB_PER_DPS, gy = word(b + 8) / GYR_LSB_PER_DPS, gz = word(b + 10) / GYR_LSB_PER_DPS;
       ax = x; ay = y; az = z;
+      if (!_baseInit) { _bx = x; _by = y; _baseInit = true; }
+      _bx += (x - _bx) * 0.03f;                       // slow average = gravity; what's left = movement
+      _by += (y - _by) * 0.03f;
+      float l = (navDir >= 2) ? (y - _by) : (x - _bx);
+      _lat = (navDir % 2) ? -l : l;
       _mag  = sqrtf(x * x + y * y + z * z);
       _gyro = sqrtf(gx * gx + gy * gy + gz * gz);
       if (enabled) detect(millis());
@@ -128,6 +145,17 @@ private:
 
   void detect(uint32_t now) {
     int s = constrain(sensitivity, 1, 10);
+    if (navMode) {                                     // menu: one flick = one step
+      float thr = 0.75f - s * 0.045f;                  // 1 -> 0.71 g, 5 -> 0.53 g, 10 -> 0.30 g
+      // The first peak gives the direction; the opposite "braking" peak right after is ignored.
+      if (fabsf(_lat) > thr && now - _lastFlick > 450) {
+        _lastFlick = now;
+        _flick = _lat > 0 ? 1 : -1;
+        flickCount = flickCount + 1;
+      }
+      _wasAcc = _wasGyr = false;
+      return;
+    }
     float accThr = 1.6f - s * 0.11f;         // extra g beyond gravity: 1 -> 1.49 g, 5 -> 1.05 g, 10 -> 0.5 g
     float gyrThr = 520.0f - s * 38.0f;       // rotation: 1 -> 482 dps, 5 -> 330 dps, 10 -> 140 dps
     // Each sensor gets its own edge detector: in a hard shake the gyroscope peaks mid-swing and the
@@ -185,4 +213,9 @@ private:
   uint32_t          _peaks[3] = { 0, 0, 0 };
   int               _head = 0;
   uint32_t          _lastPeak = 0, _lastShake = 0;
+  volatile float    _lat = 0;
+  float             _bx = 0, _by = 0;
+  bool              _baseInit = false;
+  volatile int      _flick = 0;
+  uint32_t          _lastFlick = 0;
 };

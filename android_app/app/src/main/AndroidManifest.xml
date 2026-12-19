@@ -20,6 +20,9 @@
     <!-- Weather and time for IRIS while its own Wi-Fi is off (looked up on the phone) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Optional "Dance to the beat": Android's audio Visualizer needs these. Nothing is recorded. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Read app names + logos of the apps that send you notifications -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"

@@ -10,6 +10,9 @@
  *   - Wi-Fi (up to 5 networks), location, weather and 24 h clock (NTP).
  *     Wi-Fi can be switched off to save battery: the app then sends time + weather.
  *   - Battery saver below 20%: dimmer screen, short timeout, Wi-Fi and always-on off
+ *   - 2.3: BOOT-button menu (focus timer, clock, relax mode, GIF), flick left/right to move,
+ *     4 more eye themes, 5 more clock styles, your own GIF, headphones + vibing while music
+ *     plays, incoming-call screen
  *   - Boot greeting in the local language + your name
  *   - Battery level on GPIO1
  *   - Cloud OTA (GitHub) + developer firmware upload over Bluetooth
@@ -98,9 +101,10 @@ struct Settings {
   int  eyeTheme      = THEME_DEFAULT;   // the one selected eye theme
   bool notifyOn      = true; // show phone notifications
   int  notifySecs    = 8;    // how long each notification stays on screen
-  int  clockStyle    = 0;    // Classic, Analog, Orbit, Words, Eye Clock, Photo
+  int  clockStyle    = 0;    // see ClockStyle in Faces.h (Classic ... My GIF)
+  int  navDir        = 0;    // menu flick direction: 0 X, 1 X reversed, 2 Y, 3 Y reversed
   bool aodOn         = false;// always-on display
-  int  aodMode       = 0;    // 0 one expression, 1 auto-change, 2 clock, 3 my photo
+  int  aodMode       = 0;    // 0 one expression, 1 auto-change, 2 clock, 3 my photo, 4 my GIF
   String aodExpr     = "Happy";
   int  aodEvery      = 30;   // seconds between changes (auto-change mode)
   bool aodDim        = true; // dim the screen while showing the always-on display
@@ -129,9 +133,10 @@ void loadSettings() {
       if ((m & (1 << t)) && THEME_SELECTABLE(t)) { settings.eyeTheme = t; break; }
   }
   if (!THEME_SELECTABLE(settings.eyeTheme)) settings.eyeTheme = THEME_DEFAULT;
-  settings.clockStyle = constrain(p.getInt("clkStyle", settings.clockStyle), 0, 5);
+  settings.clockStyle = constrain(p.getInt("clkStyle", settings.clockStyle), 0, NUM_CLOCK_STYLES - 1);
+  settings.navDir     = constrain(p.getInt("navDir", settings.navDir), 0, 3);
   settings.aodOn      = p.getBool("aodOn", settings.aodOn);
-  settings.aodMode    = constrain(p.getInt("aodMode", settings.aodMode), 0, 3);
+  settings.aodMode    = constrain(p.getInt("aodMode", settings.aodMode), 0, 4);
   settings.aodExpr    = p.getString("aodExpr", settings.aodExpr);
   settings.aodEvery   = p.getInt("aodEvery", settings.aodEvery);
   settings.aodDim     = p.getBool("aodDim", settings.aodDim);
@@ -155,6 +160,7 @@ void saveSettings() {
   p.putBool("notifyOn", settings.notifyOn);
   p.putInt("notifySecs", settings.notifySecs);
   p.putInt("clkStyle", settings.clockStyle);
+  p.putInt("navDir", settings.navDir);
   p.putBool("aodOn", settings.aodOn);
   p.putInt("aodMode", settings.aodMode);
   p.putString("aodExpr", settings.aodExpr);
@@ -222,6 +228,7 @@ void applySettings() {
   imu.enabled     = true;                   // always detect shakes (they also wake the screen);
                                             // settings.shake decides if they change the expression
   imu.sensitivity = settings.sens;
+  imu.navDir      = settings.navDir;
   eyesEngine.setTheme(settings.eyeTheme);
 }
 
@@ -332,7 +339,11 @@ void flashStatus(const char *name) {
 // =====================================================================
 
 #include "Photo.h"         // the user's own photo (clock style / always-on)
+#include "Gif.h"           // the user's own animated GIF
 #include "Faces.h"
+#include "Relax.h"         // relax mode: IRIS doing electronics
+#include "Music.h"         // headphones + vibing while music plays
+#include "Menu.h"          // BOOT-button menu: focus timer, clock, relax, gallery
 #include "Notify.h"
 
 NotifyCenter notifications;
@@ -343,9 +354,37 @@ bool     greetPending = false;           // waiting for the first location
 uint32_t greetDeadline = 0;
 String   greetWord, greetSub;
 
+// ---------- incoming call ----------
+String   callFrom, callApp;
+uint32_t callStart = 0, callUntil = 0;
+
+void drawCall(uint32_t now) {
+  uint32_t t = now - callStart;
+  for (int i = 0; i < 3; i++) {                       // ringing waves
+    int r = 30 + (int)((t / 12 + i * 30) % 90);
+    gfx->drawCircle(MID_X, 92, r, scaled(60, 230, 120, 1.0f - (r - 30) / 90.0f));
+  }
+  float wig = ((t / 90) % 6 < 3) ? sinf(t * 0.08f) * 0.35f : 0;   // the handset wiggles while it rings
+  gfx->fillCircle(MID_X, 92, 30, C_GREEN);
+  float a = -0.8f + wig;                              // a simple handset: two ends and a handle
+  float ux = cosf(a), uy = sinf(a);
+  thickLine(MID_X - ux * 14, 92 - uy * 14, MID_X + ux * 14, 92 + uy * 14, 8, C_WHITE);
+  gfx->fillCircle(MID_X - ux * 16 + uy * 4, 92 - uy * 16 - ux * 4, 7, C_WHITE);
+  gfx->fillCircle(MID_X + ux * 16 + uy * 4, 92 + uy * 16 - ux * 4, 7, C_WHITE);
+  printCentered("Incoming call", 140, 2, C_GREEN);
+  String who = callFrom.length() ? callFrom : String("Unknown");
+  printCentered(who, 166, fitSize(who, 3, 190), C_WHITE);
+  if (callApp.length()) printCentered(callApp, 198, 1, C_LABEL);
+}
+
 String currentGreetingWord() {
   WeatherData w = weather.snapshot();
-  return w.haveLocation ? String(localGreeting(w.countryCode, w.region)) : String("Hello");
+  if (!w.haveLocation) return "Hello";
+  String word = localGreeting(w.countryCode, w.region);
+  String place = w.region + " " + w.city;
+  place.toLowerCase();
+  if (w.countryCode == "IN" && place.indexOf("delhi") >= 0) word += "\nBHENCHOD";   // Delhi special (own line)
+  return word;
 }
 
 void startGreeting() {
@@ -408,6 +447,10 @@ uint32_t        rebootAt = 0;
 void onFirmwareChunk(const uint8_t *data, size_t len) {
   if (photo.active()) {                       // the user's photo
     photo.chunk(data, len);
+    return;
+  }
+  if (anim.active()) {                        // the user's GIF
+    anim.chunk(data, len);
     return;
   }
   if (!fwActive || fwFailed) return;
@@ -502,6 +545,8 @@ void sendSettings() {
   d["aodDim"]        = settings.aodDim;
   d["wifiOn"]        = settings.wifiOn;
   d["hasPhoto"]      = photo.has();
+  d["hasGif"]        = anim.has();
+  d["navDir"]        = settings.navDir;
   ble.send(d);
 }
 
@@ -546,7 +591,9 @@ void sendInfo() {
   d["haveLoc"] = w.haveLocation;
   d["loc"]     = loc;
   d["manual"]  = w.manual;
-  d["greet"]   = currentGreetingWord();
+  String gw = currentGreetingWord();
+  gw.replace("\n", " ");
+  d["greet"]   = gw;
   d["have"]    = w.haveWeather;
   if (w.haveWeather) {
     d["temp"]    = w.temp;
@@ -655,6 +702,8 @@ void sendDevStatus() {
   d["g"]        = imu.magnitude();
   d["shakes"]   = imu.shakeCount;
   d["peaks"]    = imu.peakCount;
+  d["lat"]      = imu.lateral();
+  d["flicks"]   = imu.flickCount;
   d["gyro"]     = imu.gyroDps();
   d["imuOrder"] = imu.byteOrder();
   d["bat"]      = batt.percent();
@@ -774,9 +823,10 @@ void applySetCommand(JsonDocument &in) {
     }
   }
   if (in["city"].is<const char *>()) weather.setManualCity(in["city"].as<String>());
-  if (in["clockStyle"].is<int>())    settings.clockStyle = constrain(in["clockStyle"].as<int>(), 0, 5);
+  if (in["clockStyle"].is<int>())    settings.clockStyle = constrain(in["clockStyle"].as<int>(), 0, NUM_CLOCK_STYLES - 1);
+  if (in["navDir"].is<int>())        settings.navDir     = constrain(in["navDir"].as<int>(), 0, 3);
   if (in["aodOn"].is<bool>())        settings.aodOn      = in["aodOn"].as<bool>();
-  if (in["aodMode"].is<int>())       settings.aodMode    = constrain(in["aodMode"].as<int>(), 0, 3);
+  if (in["aodMode"].is<int>())       settings.aodMode    = constrain(in["aodMode"].as<int>(), 0, 4);
   if (in["aodExpr"].is<const char *>() && eyesEngine.find(in["aodExpr"].as<const char *>()) >= 0)
     settings.aodExpr = in["aodExpr"].as<String>();
   if (in["aodEvery"].is<int>())      settings.aodEvery   = constrain(in["aodEvery"].as<int>(), 5, 3600);
@@ -858,7 +908,8 @@ void handleCommand(JsonDocument &in) {
   static const char *const passive[] = { "status", "info", "list", "get_settings", "themes",
                                          "log", "dev_status", "expressions", "has_icon", "auth",
                                          "icon", "time", "wx",
-                                         "notify" };   // notify wakes the screen itself, only if shown
+                                         "notify",     // notify wakes the screen itself, only if shown
+                                         "music", "beat", "call_end" };
   bool isPassive = false;
   for (const char *p : passive)
     if (cmd == p) isPassive = true;
@@ -948,6 +999,37 @@ void handleCommand(JsonDocument &in) {
   } else if (cmd == "photo_abort") {
     photo.abortUpload();
     sendAck("photo_abort", true, "Photo cancelled");
+  } else if (cmd == "gif_begin") {
+    if (fwActive || photo.active()) return sendAck("gif_begin", false, "Busy with another upload");
+    bool ok = anim.beginUpload(in["size"] | 0);
+    sendAck("gif_begin", ok, ok ? String("Ready") : String("IRIS can't take this GIF (too big, or no storage)"));
+  } else if (cmd == "gif_end") {
+    bool ok = anim.endUpload();
+    sendAck("gif_end", ok, ok ? String("GIF saved on IRIS") : String("GIF transfer failed - try again"));
+    sendSettings();
+  } else if (cmd == "gif_abort") {
+    anim.abortUpload();
+    sendAck("gif_abort", true, "GIF cancelled");
+  } else if (cmd == "gif_delete") {
+    anim.remove();
+    if (settings.clockStyle == CLOCK_GIF) settings.clockStyle = CLOCK_CLASSIC;
+    if (settings.aodMode == 4) settings.aodMode = 0;
+    saveSettings();
+    sendAck("gif_delete", true, "GIF removed");
+    sendSettings();
+  } else if (cmd == "music") {                // music playing on the phone: headphones on
+    music.setPlaying(in["on"] | false);
+  } else if (cmd == "beat") {                 // one beat heard by the phone
+    music.beat();
+  } else if (cmd == "call") {                 // incoming call
+    callFrom = in["from"] | "";
+    callApp  = in["app"] | "";
+    callStart = millis();
+    callUntil = callStart + 60000;
+    markActivity();
+    Log.printf("[Call] Incoming: %s (%s)\n", callFrom.c_str(), callApp.c_str());
+  } else if (cmd == "call_end") {
+    callUntil = 0;
   } else if (cmd == "photo_delete") {
     photo.remove();
     sendAck("photo_delete", true, "Photo removed");
@@ -1072,6 +1154,7 @@ void drawAlwaysOn(uint32_t now) {
         cycleAt = now;
       }
       eyesEngine.drawAt(cycleIdx, now - cycleAt);
+      music.apply(eyesEngine.selectedTheme(), now);
       break;
     }
     case 2: {                                  // clock (in the chosen clock style)
@@ -1080,6 +1163,12 @@ void drawAlwaysOn(uint32_t now) {
       drawClockFace(w, settings.clockStyle);
       break;
     }
+    case 4:                                    // my GIF
+      if (anim.has()) {
+        anim.draw();
+        break;
+      }
+      // no GIF yet: fall through to the photo
     case 3:                                    // my photo
       if (photo.has()) {
         photo.draw();
@@ -1089,6 +1178,7 @@ void drawAlwaysOn(uint32_t now) {
     default: {                                 // one expression, all the time
       int i = eyesEngine.find(settings.aodExpr.c_str());
       eyesEngine.drawAt(i >= 0 ? i : eyesEngine.current, now);
+      music.apply(eyesEngine.selectedTheme(), now);
       break;
     }
   }
@@ -1151,6 +1241,7 @@ void setup() {
   imu.begin();
   batt.begin();
   photo.begin();
+  anim.begin();
   applySettings();
 
   // ---- Bluetooth ----
@@ -1191,8 +1282,7 @@ void setup() {
 }
 
 void loop() {
-  eyesEngine.handleInput();   // BOOT button + Serial expression picker
-  if (digitalRead(BOOT_BTN) == LOW) markActivity();
+  eyesEngine.handleInput();   // Serial expression picker (the BOOT button is the menu now)
   wifi.loop();
   ble.loop();
   static bool wasConnected = false;
@@ -1209,6 +1299,12 @@ void loop() {
         photo.abortUpload();
         Log.println("[Photo] Upload cancelled (phone disconnected)");
       }
+      if (anim.active()) {
+        anim.abortUpload();
+        Log.println("[GIF] Upload cancelled (phone disconnected)");
+      }
+      music.setPlaying(false);
+      callUntil = 0;
     }
   }
 
@@ -1216,6 +1312,10 @@ void loop() {
   while (ble.poll(cmd)) handleCommand(cmd);
 
   uint32_t now = millis();
+
+  // ---- BOOT button + flicks: the menu (focus timer, clock, relax, gallery) ----
+  menu.poll(now);
+  if (menu.active() && !batterySaver && !screenOff) lastActivity = now;   // menu screens stay on
 
   // ---- reboot requested (firmware upload / developer) ----
   if (rebootAt && (int32_t)(now - rebootAt) >= 0) {
@@ -1241,6 +1341,21 @@ void loop() {
                        wifi.link() == WifiManager::Link::NoNetworks || wifi.link() == WifiManager::Link::Off)) {
     greetPending = false;
     startGreeting();
+  }
+  // location switched (e.g. a new city typed in the app): greet again in the new place's style
+  {
+    static String   lastPlace;
+    static uint32_t lastPlaceCheck = 0;
+    if (!greetPending && now - lastPlaceCheck > 2000) {
+      lastPlaceCheck = now;
+      WeatherData w = weather.snapshot();
+      if (w.haveLocation) {
+        String place = w.countryCode + "|" + w.city;
+        place.toLowerCase();
+        if (lastPlace.length() && place != lastPlace) startGreeting();
+        lastPlace = place;
+      }
+    }
   }
   if (pendingCheer && (int32_t)(now - bannerUntil) >= 0) {
     pendingCheer = false;
@@ -1277,7 +1392,8 @@ void loop() {
 
   bool pinScreen = ble.showPin();
   if (pinScreen) markActivity();
-  if (fwActive || photo.active()) markActivity();
+  if (fwActive || photo.active() || anim.active()) markActivity();
+  bool calling  = (int32_t)(now - callUntil) < 0;
   bool greeting = (int32_t)(now - greetUntil) < 0;
   bool banner   = (int32_t)(now - bannerStart) >= 0 && (int32_t)(now - bannerUntil) < 0;
   notifications.setDurationHint(settings.notifySecs * 1000UL);
@@ -1288,7 +1404,8 @@ void loop() {
   // ---- shake: dismiss a notification, change expression, or just wake ----
   if (imu.update()) {
     bool overlay = pinScreen || greeting || banner || status;
-    if (notif) notifications.dismiss();
+    if (calling) callUntil = 0;                  // shake hides the call screen
+    else if (notif) notifications.dismiss();
     else if (face == Face::Eyes && !overlay && settings.shake) onShake();
     else if (face != Face::Eyes) Log.println("[IMU] Shake -> wake");
     markActivity();
@@ -1296,14 +1413,14 @@ void loop() {
   }
 
   // ---- dim the backlight while the always-on display shows ----
-  bool wantDim = face == Face::Aod && settings.aodDim && !greeting && !banner && !pinScreen && !notif && !status;
+  bool wantDim = face == Face::Aod && settings.aodDim && !greeting && !banner && !pinScreen && !notif && !status && !calling;
   if (wantDim != aodDimmed && !screenOff) {
     aodDimmed = wantDim;
     analogWrite(LCD_BL, backlightLevel());
   }
 
   // ---- screen off after the timeout ----
-  if (face == Face::Off && !greeting && !banner && !pinScreen && !notif && !fwActive) {
+  if (face == Face::Off && !greeting && !banner && !pinScreen && !notif && !fwActive && !calling) {
     if (!screenOff) {
       screenOff = true;
       analogWrite(LCD_BL, 0);
@@ -1318,15 +1435,18 @@ void loop() {
     drawOtaProgress(fwSize ? (int)((uint64_t)fwGot * 100 / fwSize) : 0);   // flushes itself
     delay(30);
     return;
-  } else if (photo.active()) {
-    int pct = photo.percent();
+  } else if (photo.active() || anim.active()) {
+    int pct = photo.active() ? photo.percent() : anim.percent();
     gfx->fillScreen(C_BLACK);
     gfx->fillArc(MID_X, 120, 110, 98, 0, 360, C_TRACK);
     if (pct > 0) gfx->fillArc(MID_X, 120, 110, 98, 270, 270 + pct * 3.6f, C_PINK);
-    printCentered("New photo", 84, 2, C_PINK);
+    printCentered(photo.active() ? "New photo" : "New GIF", 84, 2, C_PINK);
     printCentered(String(pct) + "%", 112, 3, C_WHITE);
   } else if (pinScreen) {
     drawPinScreen();
+  } else if (calling) {
+    gfx->fillScreen(C_BLACK);
+    drawCall(now);
   } else if (notif) {
     if (notifications.inAttention()) eyesEngine.drawNamed("Attention", now % 1200);
     else notifications.draw();
@@ -1338,6 +1458,10 @@ void loop() {
     drawWifiBanner(now - bannerStart, bannerSsid, bannerIp);
   } else if (status) {
     eyesEngine.drawNamed(statusName, now - statusStart);
+    if (millis() < toastUntil) drawToast();
+  } else if (menu.active()) {
+    menu.draw(now);
+    if (millis() < toastUntil) drawToast();
   } else if (face == Face::Clock) {
     WeatherData w = weather.snapshot();
     gfx->fillScreen(C_BLACK);
@@ -1346,6 +1470,7 @@ void loop() {
     drawAlwaysOn(now);
   } else {
     eyesEngine.tick();
+    music.apply(eyesEngine.selectedTheme(), now);   // headphones + vibing while music plays
     if (millis() < toastUntil)  drawToast();
     else if (settings.labels)   drawLabel(eyesEngine.name(eyesEngine.current));
   }

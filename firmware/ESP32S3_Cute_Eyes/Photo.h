@@ -32,6 +32,7 @@ public:
   }
 
   bool has() const { return _has; }
+  bool fsOk() const { return _fsOk; }       // the flash file system is mounted (also used by Gif.h)
   bool active() const { return _active; }
   int  percent() const { return (int)((uint64_t)_got * 100 / BYTES); }
 

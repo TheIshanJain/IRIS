@@ -1,5 +1,7 @@
 package com.cuteeyes.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,14 +41,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.cuteeyes.app.DeviceSettings
+import com.cuteeyes.app.GifMaker
 import com.cuteeyes.app.Iris
+import kotlinx.coroutines.delay
 
 // ================================================================ GREETING (moved here from Eyes)
 
@@ -119,6 +126,12 @@ private val CLOCK_STYLES = listOf(
     ClockStyleInfo(3, "🔤", "Words", "Says the time: \"IT'S QUARTER PAST TEN\""),
     ClockStyleInfo(4, "👀", "Eye Clock", "Two eyes look at the hour and the minute"),
     ClockStyleInfo(5, "🖼️", "My photo", "Your photo with a little time badge"),
+    ClockStyleInfo(6, "🔢", "LED Segments", "Glowing 7-segment digits, like a bench clock"),
+    ClockStyleInfo(7, "💡", "Binary", "Hours, minutes and seconds as rows of LEDs"),
+    ClockStyleInfo(8, "⭕", "Rings", "Three arcs fill up: hours, minutes, seconds"),
+    ClockStyleInfo(9, "📈", "Oscilloscope", "A scope trace with the time as the readout"),
+    ClockStyleInfo(10, "👾", "Retro Pixel", "Chunky 8-bit digits with scanlines"),
+    ClockStyleInfo(11, "🎞️", "My GIF", "Your GIF playing, with a little time badge"),
 )
 
 @Composable
@@ -140,6 +153,7 @@ fun ClockStyleCard(cur: DeviceSettings?) {
                             .border(if (on) 2.dp else 0.dp, if (on) th.accent else th.card2, RoundedCornerShape(th.radius.coerceAtMost(18.dp)))
                             .clickable {
                                 if (st.id == 5 && cur?.hasPhoto != true) Iris.say("Add a photo first (My photo, below)")
+                                else if (st.id == 11 && cur?.hasGif != true) Iris.say("Add a GIF first (My GIF, below)")
                                 else Iris.set("clockStyle", st.id)
                             }
                             .padding(12.dp),
@@ -171,7 +185,7 @@ fun AlwaysOnCard(cur: DeviceSettings?) {
                 .padding(10.dp),
         ) {
             Text(
-                "⚠️  Caution: the always-on display keeps the screen lit all the time, so the battery drains much faster. Deep sleep is paused while it's on.",
+                "⚠️  Caution: the always-on display keeps the screen lit all the time, so the battery drains much faster. It pauses by itself in battery saver.",
                 color = th.warn, fontSize = 12.sp, lineHeight = 16.sp,
             )
         }
@@ -179,10 +193,11 @@ fun AlwaysOnCard(cur: DeviceSettings?) {
             Spacer(Modifier.height(6.dp))
             SelectRow(
                 "Show", null,
-                listOf(0 to "One expression", 1 to "Auto-change", 2 to "Clock", 3 to "My photo"),
+                listOf(0 to "One expression", 1 to "Auto-change", 2 to "Clock", 3 to "My photo", 4 to "My GIF"),
                 cur?.aodMode ?: 0,
             ) { mode ->
                 if (mode == 3 && cur?.hasPhoto != true) Iris.say("Add a photo first (My photo, below)")
+                else if (mode == 4 && cur?.hasGif != true) Iris.say("Add a GIF first (My GIF, below)")
                 else Iris.set("aodMode", mode)
             }
             when (cur?.aodMode ?: 0) {
@@ -244,6 +259,161 @@ fun PhotoCard(cur: DeviceSettings?) {
             if (cur?.hasPhoto == true) SoftButton("Remove", Modifier.weight(0.6f), danger = true, enabled = progress == null) { Iris.deletePhoto() }
         }
         Text("The centre of your photo is used. It takes about 15-30 seconds to send.", color = th.dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+
+        // ---------------- My GIF (2.3): same section as the photo
+        Spacer(Modifier.height(14.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(th.card2))
+        Spacer(Modifier.height(14.dp))
+        GifSection(cur)
+    }
+}
+
+@Composable
+private fun GifSection(cur: DeviceSettings?) {
+    val th = LocalAppTheme.current
+    val busy by Iris.gifBusy.collectAsState()
+    val prepared by Iris.gifPrepared.collectAsState()
+    val onIris by Iris.gifOnIris.collectAsState()
+    val progress by Iris.gifProgress.collectAsState()
+    val pickGif = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) Iris.prepareGif(uri)
+    }
+    val has = cur?.hasGif == true
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(64.dp).clip(CircleShape).background(th.card2).border(2.dp, th.accent, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            val shown = if (has) onIris else null
+            if (shown != null) GifPlayer(shown, 64) else Text("🎞️", fontSize = 26.sp)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text("My GIF", fontWeight = FontWeight.SemiBold)
+            Text(
+                if (has) "On IRIS. Use it as a clock style, in the always-on display, or open it from the BOOT menu."
+                else "Put an animated GIF on IRIS. You'll see a preview before it's sent.",
+                color = th.dim, fontSize = 12.sp, lineHeight = 16.sp,
+            )
+        }
+    }
+    if (busy) {
+        Spacer(Modifier.height(10.dp))
+        LinearProgressIndicator(color = th.accent, trackColor = th.card2, modifier = Modifier.fillMaxWidth())
+        Text("Getting the GIF ready...", color = th.dim, fontSize = 12.sp)
+    }
+    prepared?.let { r ->
+        // the preview: exactly the frames and colours IRIS will show, on a round screen
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Preview on IRIS", color = th.dim, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Box(
+                Modifier.size(200.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color.Black)
+                    .border(4.dp, th.card2, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) { GifPlayer(r, 200) }
+            Spacer(Modifier.height(6.dp))
+            val kb = r.file.size / 1024
+            Text(
+                "${r.frames.size} frames · ${if (kb >= 1024) "%.1f MB".format(kb / 1024f) else "$kb KB"} · about ${r.seconds} s to send",
+                color = th.dim, fontSize = 12.sp,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton("📤  Send to IRIS", Modifier.weight(1f), enabled = progress == null) { Iris.sendPreparedGif() }
+            SoftButton("Cancel", Modifier.weight(0.6f), enabled = progress == null) { Iris.gifPrepared.value = null }
+        }
+    }
+    progress?.let {
+        Spacer(Modifier.height(10.dp))
+        LinearProgressIndicator(progress = { it }, color = th.accent, trackColor = th.card2, modifier = Modifier.fillMaxWidth())
+        Text("Sending GIF... ${(it * 100).toInt()}%", color = th.dim, fontSize = 12.sp)
+    }
+    if (prepared == null) {
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton(if (has) "🎞️  Change GIF" else "🎞️  Choose GIF", Modifier.weight(1f), enabled = progress == null && !busy) {
+                pickGif.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.SingleMimeType("image/gif")))
+            }
+            if (has) SoftButton("Remove", Modifier.weight(0.6f), danger = true, enabled = progress == null) { Iris.deleteGif() }
+        }
+    }
+    Text(
+        "The centre is used. Up to 150 frames (~10 s); longer GIFs are trimmed to fit. Needs IRIS 2.3.",
+        color = th.dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp),
+    )
+}
+
+/** Plays a converted GIF using IRIS's own colours. Two bitmaps take turns so Compose redraws each frame. */
+@Composable
+private fun GifPlayer(r: GifMaker.Result, sizeDp: Int) {
+    val bufs = remember(r) {
+        Array(2) { Bitmap.createBitmap(GifMaker.SIZE, GifMaker.SIZE, Bitmap.Config.ARGB_8888) }
+    }
+    val px = remember(r) { IntArray(GifMaker.SIZE * GifMaker.SIZE) }
+    var shown by remember(r) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(r) {
+        var f = 0
+        var which = 0
+        while (true) {
+            val idx = r.frames[f]
+            for (i in px.indices) px[i] = r.palette[idx[i].toInt() and 0xFF]
+            val b = bufs[which]
+            b.setPixels(px, 0, GifMaker.SIZE, 0, 0, GifMaker.SIZE, GifMaker.SIZE)
+            shown = b
+            which = 1 - which
+            delay(r.delays[f].toLong().coerceAtLeast(20))
+            f = (f + 1) % r.frames.size
+        }
+    }
+    shown?.let {
+        Image(it.asImageBitmap(), contentDescription = "GIF preview", contentScale = ContentScale.Crop, modifier = Modifier.size(sizeDp.dp))
+    }
+}
+
+// ================================================================ BOOT MENU, MUSIC (2.3)
+
+@Composable
+fun MenuCard(cur: DeviceSettings?) {
+    val th = LocalAppTheme.current
+    IrisCard {
+        Text("🎛️  IRIS's menu", fontWeight = FontWeight.SemiBold)
+        Text(
+            "Press BOOT once to open it: Focus timer, Clock, Relax mode (and My GIF / photo).\n" +
+                "• Tilt-flick IRIS right or left to move\n• Press BOOT once to choose\n• Press BOOT twice quickly to go back / close",
+            color = th.dim, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(4.dp))
+        SelectRow(
+            "Flick direction", "If moving feels backwards or needs a tilt the other way, try the next option",
+            listOf(0 to "Normal", 1 to "Reversed", 2 to "Other axis", 3 to "Other axis, reversed"),
+            cur?.navDir ?: 0,
+        ) { Iris.set("navDir", it) }
+    }
+}
+
+@Composable
+fun MusicCard() {
+    val th = LocalAppTheme.current
+    val ctx = LocalContext.current
+    val beat by Iris.beatSync.collectAsState()
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        Iris.setBeatSync(granted)
+        if (!granted) Iris.say("Without it IRIS still grooves, just not in time with the song")
+    }
+    IrisCard {
+        Text("🎧  Music", fontWeight = FontWeight.SemiBold)
+        Text(
+            "When Spotify, YouTube Music or any player is playing, IRIS puts on headphones that match its eye style and bobs along. No song names are shown.",
+            color = th.dim, fontSize = 12.sp, lineHeight = 16.sp,
+        )
+        ToggleRow("Dance to the beat", "Listens to the song's bass so IRIS nods in time. Android needs the microphone permission for this; nothing is recorded.", "🥁", beat) { on ->
+            if (!on) Iris.setBeatSync(false)
+            else if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) Iris.setBeatSync(true)
+            else askMic.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 }
 
