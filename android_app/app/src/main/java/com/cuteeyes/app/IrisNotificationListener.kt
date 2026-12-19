@@ -48,7 +48,8 @@ class IrisNotificationListener : NotificationListenerService() {
         val n = sbn.notification ?: return
         if (n.category != Notification.CATEGORY_CALL) return
         val type = if (Build.VERSION.SDK_INT >= 31) n.extras.getInt(Notification.EXTRA_CALL_TYPE, 0) else 0
-        val incoming = if (type != 0) type == Notification.CALL_TYPE_INCOMING else n.fullScreenIntent != null
+        // EXTRA_CALL_TYPE: 1 = incoming, 2 = ongoing, 3 = screening (Android hides the named constants)
+        val incoming = if (type != 0) type == 1 else n.fullScreenIntent != null
         if (incoming) {
             val from = (n.extras.getCharSequence(Notification.EXTRA_TITLE) ?: "").toString()
             val app = try {
