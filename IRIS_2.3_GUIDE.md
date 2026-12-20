@@ -5,7 +5,7 @@
 - ⏱️ **Focus timer.** Choose 15, 30, 60 or 120 minutes. Long sessions take a 5-minute break after every 60 minutes. Your phone tells you when a break starts, when it ends and when you're done.
 - 🕰️ **6 new clock styles** (choose in the app): LED Segments, Binary, Rings, Oscilloscope, Retro Pixel, My GIF. You can also browse them on IRIS through the menu.
 - 🛠️ **Relax mode.** A mini IRIS soldering, probing signals on a scope, routing a PCB, building a humanoid, running a pick-and-place arm and flashing firmware. Plus your two robots: the **humanoid warming up** (marching, waving, flexing), the **service robot saying hi** (glides in, waves, shows a heart) and the **robot line-up**, where IRIS scans and boots them both and they high-five. The scene changes every 20 seconds, or you can flick to the next one.
-- 🎞️ **My GIF.** It sits next to My photo in Settings. Pick a GIF and the app shows you a round preview using IRIS's own colours before anything is sent.
+- 🎞️ **My GIF.** In **Settings → Personalize → Photo & GIF**. Pick a GIF **or a video** (the app turns the first 8 seconds into an animation), and you see a round preview in IRIS's own colours before anything is sent.
 - 👀 **4 new eye styles, 32 new expressions:**
   - **Retro Pixel:** 8-bit pixel eyes.
   - **Maker Lab:** Debugging, Compiling, Short Circuit, Scope Eyes and more.
@@ -53,7 +53,7 @@
 
 > I compiled this exact firmware with the real ESP32 core (3.3.11) before sending it. It uses 49% of the app space, so it fits.
 >
-> **Wireless instead?** If IRIS already runs 2.2, use **Sketch → Export Compiled Binary**. Copy `ESP32S3_Cute_Eyes.ino.bin` to the phone, then go to **Developer → 📦 Firmware → Choose .bin file**.
+> **Wireless instead?** If IRIS already runs 2.2, use **Sketch → Export Compiled Binary**. Copy `ESP32S3_Cute_Eyes.ino.bin` to the phone, then go to **Settings → About → developer** (the faint word at the very bottom) **→ 📦 Firmware → Choose .bin file**.
 
 ---
 
@@ -64,7 +64,7 @@
    ❌ Red cross? Click it → **build** → open the red step, and send me the last 30–40 lines. I couldn't build the app here (Google's servers are blocked from my workspace), so this is its first real compile.
 3. On the phone, open `https://github.com/YOUR_USERNAME/cute-eyes/releases` and download **IRIS.apk**.
 4. Install it the same way as last time: turn Play Protect off, install and choose **Update**, then turn Play Protect back on.
-5. Open IRIS. **Settings → Software** should show firmware **v2.3.0**.
+5. Open IRIS. **Settings → About** should show firmware **v2.3.0**.
 
 ---
 
@@ -76,7 +76,7 @@
 3. **Press BOOT once** to open the highlighted item.
 4. **Press BOOT twice quickly** to go back one step. Doing it again on the main menu closes it. The menu also closes by itself after 30 seconds with nothing pressed.
 
-**Moving the wrong way, or not moving at all?** It depends on how the board sits in your enclosure. In the app, go to **Settings → IRIS's menu → Flick direction** and try *Reversed*, then *Other axis*, then *Other axis, reversed*. You can watch **Developer → Sensors → Menu tilt** while flicking. The number should jump clearly positive one way and negative the other.
+**Moving the wrong way, or not moving at all?** It depends on how the board sits in your enclosure. In the app, go to **Settings → Motion & menu → Flick direction** and try *Reversed*, then *Other axis*, then *Other axis, reversed*. You can watch **Developer → Sensors → Menu tilt** while flicking (see *The app's new layout* below for how to open the developer area). The number should jump clearly positive one way and negative the other.
 
 Shake-to-change is paused while the menu is open, so flicking doesn't also change the expression.
 
@@ -87,11 +87,11 @@ Menu → **Focus timer** → flick to choose 15 / 30 / 60 / 120 → press.
 - **120 minutes** runs as 60 minutes, a 5-minute break, then 60 minutes. The phone gives you a notification at the break, when you go back to focus, and at the end.
 
 ### 🕰️ Clocks
-- **App:** Settings → Clock style has the 6 new styles. **My GIF** needs a GIF on IRIS first.
+- **App:** Settings → Personalize → Clock styles has the 6 new styles. **My GIF** needs a GIF on IRIS first.
 - **On IRIS:** Menu → **Clock** → flick through the styles. Press to keep the one you're looking at as the idle clock.
 
 ### 🎞️ My GIF
-Settings → **My photo** card → **Choose GIF**.
+**Settings → Personalize → Photo & GIF → GIF or video**.
 1. The app converts it on your phone and shows a **round preview**. This is exactly what IRIS will show, including the reduced colours.
 2. Tap **Send to IRIS**. Small GIFs take around 10–30 seconds; big ones a minute or more. Keep the phone near IRIS.
 3. Use it as the **My GIF** clock style, as the always-on display (**Show → My GIF**), or open it from the menu.
@@ -107,7 +107,7 @@ Play anything on the phone and IRIS wears headphones. Each eye style has its own
 **Dance to the beat** is under Settings → **Music**. Android only allows apps to hear the music's rhythm if they have the **microphone** permission, so the app asks for it. Nothing is recorded or sent anywhere; the app only measures how loud the bass is. Some phones block this anyway. On those IRIS keeps the steady groove.
 
 ### 📍 Delhi
-In Settings → **Location**, type `New Delhi` and tap **Save location**. Within a few seconds IRIS shows the greeting with the extra line. With location on automatic, it appears whenever IRIS is detected in Delhi.
+In **Settings → Personalize → Greeting & location**, type `New Delhi` and tap **Save location**. Within a few seconds IRIS shows the greeting with the extra line. With location on automatic, it appears whenever IRIS is detected in Delhi.
 
 ### 👀 New eye styles
 Go to the **Eyes** tab, where four new styles sit under the old ones. Each style's expressions show up in the list as usual.
@@ -119,11 +119,11 @@ Go to the **Eyes** tab, where four new styles sit under the old ones. Each style
 - **Factory reset** asks you to press once more first. It erases settings, saved Wi-Fi, location, pairing, photo and GIF; the firmware stays. Afterwards, pair it again with the code on its screen.
 - **To switch IRIS on:** hold BOOT for about 2 seconds. A quick tap does nothing, so a bump in your bag won't wake it.
 - **"Off" is a very deep sleep, not a cut-off.** The board has no way to disconnect its own battery, so a tiny current still flows: expect weeks on standby, not months. For a true zero-drain off you'd need a small hardware switch or soft-latch circuit.
-- The same three buttons are in the app: **Settings → Power & battery**.
+- The same three buttons are in the app: **Settings → Screen & battery**.
 - ⚠️ Holding BOOT **while plugging in USB or pressing RESET** still puts the chip into upload mode, as always. Normal use (waking it, Restart) never does.
 
 ### 🔋 Battery ring
-Choose **Always**, **When the screen wakes** or **Off** in **Settings → Power & battery → Battery ring**. It hides itself on call, notification, pairing and upload screens. A few screens moved their own rings slightly inwards to make room: the Classic clock's seconds ring, the Rings clock and the focus timer.
+Choose **Always**, **When the screen wakes** or **Off** in **Settings → Screen & battery → Battery ring**. It hides itself on call, notification, pairing and upload screens. A few screens moved their own rings slightly inwards to make room: the Classic clock's seconds ring, the Rings clock and the focus timer.
 
 ### 🖨️ Bambu monitor
 1. On each printer, note down:
@@ -143,6 +143,52 @@ Good to know:
 - **Same Wi-Fi.** The phone must be on the printers' Wi-Fi and within Bluetooth range of IRIS. Away from home, the printers show as Offline.
 - The icon on the Bambu monitor is IRIS's own little printer drawing, not Bambu Lab's logo.
 
+## The app's new layout
+
+The app now has three tabs: **Home**, **Eyes** and **Settings**. Settings is a short list; each item opens its own page:
+
+| Section | What's inside |
+|---|---|
+| **Personalize** | App theme · Greeting & location · Photo & GIF (or a video) · Eye expressions · Clock styles · Always-on |
+| **Wi-Fi** | IRIS's networks, with a picture of the connection, plus the IRIS Wi-Fi on/off switch |
+| **Notifications & calls** | What pops up on IRIS, test notification, test call |
+| **Bambu monitor** | Your printers |
+| **Screen & battery** | Brightness, sleep timers, battery ring, battery saver, Restart / Power off / Reset |
+| **Motion & menu** | Shake settings, flick direction |
+| **Music** | Headphones and "Dance to the beat" |
+| **Learn to use IRIS** | A guided tour around a 3D IRIS that you can spin with your finger |
+| **About** | Versions, updates, permissions, Disconnect / Forget, and the developer area |
+
+### ⬆️ Updates (Settings → About)
+- **Check for updates** looks at your GitHub repo's Releases:
+  - the **app**: from the *Build Android app* workflow;
+  - **IRIS's firmware**: from the *Publish firmware update* workflow (bump `FW_VERSION` in Config.h, then run that workflow).
+- **Update IRIS** downloads the firmware on the phone, checks it isn't damaged and sends it over Bluetooth, so IRIS doesn't need Wi-Fi.
+- **Update the app** downloads the new APK and opens Android's installer. Android always asks you to confirm; the first time it also asks you to allow IRIS to install apps.
+- **Update automatically** (on by default): every 6 hours the app checks. New IRIS firmware is sent by itself when IRIS is connected and has at least 40% battery or is charging. A new app version gives you a notification; installing it takes one tap.
+- Your GitHub repository must be **public** for this to work; a private repo shows "not published yet, or the repo is private".
+
+### 🛡️ Permissions (Settings → About → Permissions)
+Everything the app can ask for, each with what it's for and an **Allow** button: Bluetooth, notifications, notification access, running in the background, and (optional) microphone and installing updates.
+
+### 🔒 The developer area
+It's the faint word **developer** at the very bottom of **Settings → About**. To get in you need:
+1. **Your phone's screen lock** (fingerprint, face or PIN), every visit.
+2. **IRIS's developer login** (checked by IRIS; change it in Config.h, `DEV_USER` / `DEV_PASS`).
+
+It protects itself:
+- **Wrong logins:** after 3 wrong tries it locks for 1 minute, after 5 for 5 minutes, after 7 for 30 minutes.
+- **Auto-lock:** it locks after a few idle minutes (you choose), when you leave it, or when the app goes to the background.
+- **Privacy:** screenshots and screen recording are blocked inside.
+- **Record:** every unlock, lock and risky action is listed under **Security**.
+
+Inside:
+- **Overview:** a self-test (green / yellow / red) and live graphs: memory, chip temperature, battery voltage, Wi-Fi signal, motion.
+- **Device**, **Sensors**, **Expressions**, **Firmware** and **Logs** (logs can now be shared).
+- **Link:** Bluetooth statistics, a live traffic monitor of every message to and from IRIS, and a command console for sending any JSON command.
+- **Report:** one text with everything useful for troubleshooting, ready to share. It leaves out passwords and access codes.
+- **Security:** the auto-lock time and the activity record.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -153,11 +199,12 @@ Good to know:
 | Flicks move the wrong way or don't register | Try the four **Flick direction** options, and flick sharply rather than tilting slowly. |
 | "Update IRIS to 2.3 to use GIFs" | The firmware is still 2.2. Do Part B. |
 | "Couldn't read that GIF" | The file may be very large or not really a GIF. Try a shorter or smaller one. |
-| No headphones while music plays | Notification access must be on for IRIS (app Settings → **Allow notification access**). Close and reopen the music app once. |
+| No headphones while music plays | Notification access must be on for IRIS (**Settings → About → Permissions**). Close and reopen the music app once. |
 | IRIS doesn't nod in time | The phone blocks the audio rhythm. Nothing to fix; the steady groove is the fallback. |
 | No call screen | Notification access must be on. Some dialers don't mark their notifications as calls; tell me which phone and dialer you use. |
 | A printer stays "Offline" | Check its IP (Settings → WLAN on the printer); it can change after a router restart, so give the printer a fixed IP in your router. Make sure the phone is on the same Wi-Fi. |
 | "the printer refused the access code" | The code changes when you switch LAN Only mode on or off. Copy it again from the printer's screen. |
 | No job picture, only the little printer | Switch on LAN Only + Developer Mode on the printer, or just live without the picture. |
 | Holding BOOT doesn't switch IRIS on | The battery may be flat: plug in USB, wait a minute, then hold BOOT again. Or press RESET. |
+| "Check for updates" says not published / private | Make the GitHub repo public, run **Build Android app** once (it now also publishes `app-version.json`), and **Publish firmware update** for IRIS. |
 | App build fails ("Redeclaration" / "Unresolved") | Old files were left over. Redo Part A (delete both folders first), then commit and push again. Otherwise send me the log. |

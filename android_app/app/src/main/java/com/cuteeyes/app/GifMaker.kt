@@ -5,6 +5,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Movie
 import android.graphics.Paint
+import android.graphics.RectF
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
 import java.io.ByteArrayOutputStream
 import kotlin.math.ceil
 import kotlin.math.max
@@ -23,6 +28,8 @@ object GifMaker {
     private const val MAX_FRAMES = 150
     private const val MAX_BYTES = 1_900_000
     private const val STEP_MS = 66                       // ~15 frames per second
+    private const val VIDEO_STEP_MS = 80L                // videos: ~12 frames per second...
+    private const val VIDEO_MAX_MS = 8_000L              // ...for the first 8 seconds
 
     class Result(
         val file: ByteArray,                             // what's sent to IRIS
@@ -72,7 +79,55 @@ object GifMaker {
             }
         }
         bmp.recycle()
+        return build(raw, delays)
+    }
 
+    /**
+     * A video (MP4 etc.) turned into the same IRIS animation: the first 8 seconds,
+     * about 12 frames per second, centre-cropped. Blocking: run on Dispatchers.Default.
+     */
+    fun fromVideo(context: Context, uri: Uri, progress: (Float) -> Unit = {}): Result? {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(context, uri)
+            val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return null
+            val step = VIDEO_STEP_MS
+            val length = min(durMs, VIDEO_MAX_MS)
+            val count = max(1, min(MAX_FRAMES, (length / step).toInt()))
+            val raw = ArrayList<IntArray>()
+            val delays = ArrayList<Int>()
+            val out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            for (i in 0 until count) {
+                val us = i * step * 1000L
+                val frame = (if (Build.VERSION.SDK_INT >= 27)
+                    mmr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST, 480, 480)
+                else mmr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST)) ?: continue
+                val k = SIZE.toFloat() / min(frame.width, frame.height)
+                val w = frame.width * k
+                val h = frame.height * k
+                canvas.drawColor(Color.BLACK)
+                canvas.drawBitmap(frame, null, RectF((SIZE - w) / 2, (SIZE - h) / 2, (SIZE + w) / 2, (SIZE + h) / 2), paint)
+                frame.recycle()
+                val px = IntArray(PIXELS)
+                out.getPixels(px, 0, SIZE, 0, 0, SIZE, SIZE)
+                raw.add(px)
+                delays.add(step.toInt())
+                progress((i + 1f) / count)
+            }
+            out.recycle()
+            if (raw.isEmpty()) return null
+            return build(raw, delays)
+        } catch (e: Exception) {
+            return null
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
+    }
+
+    /** Frames (240 x 240 ARGB) -> 256 colours -> IRIS's file. */
+    private fun build(raw: List<IntArray>, delays: List<Int>): Result {
         // ---- 256 colours for the whole animation ----
         val palette = medianCut(raw)
         val cache = IntArray(32768) { -1 }

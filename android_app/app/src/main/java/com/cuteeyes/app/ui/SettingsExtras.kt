@@ -283,7 +283,8 @@ private fun GifSection(cur: DeviceSettings?) {
     val prepared by Iris.gifPrepared.collectAsState()
     val onIris by Iris.gifOnIris.collectAsState()
     val progress by Iris.gifProgress.collectAsState()
-    val pickGif = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+    val work by Iris.gifWork.collectAsState()
+    val pickGif = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) Iris.prepareGif(uri)
     }
     val has = cur?.hasGif == true
@@ -308,7 +309,7 @@ private fun GifSection(cur: DeviceSettings?) {
     if (busy) {
         Spacer(Modifier.height(10.dp))
         LinearProgressIndicator(color = th.accent, trackColor = th.card2, modifier = Modifier.fillMaxWidth())
-        Text("Getting the GIF ready...", color = th.dim, fontSize = 12.sp)
+        Text(work ?: "Getting it ready...", color = th.dim, fontSize = 12.sp)
     }
     prepared?.let { r ->
         // the preview: exactly the frames and colours IRIS will show, on a round screen
@@ -342,14 +343,14 @@ private fun GifSection(cur: DeviceSettings?) {
     if (prepared == null) {
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PrimaryButton(if (has) "🎞️  Change GIF" else "🎞️  Choose GIF", Modifier.weight(1f), enabled = progress == null && !busy) {
-                pickGif.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.SingleMimeType("image/gif")))
+            PrimaryButton(if (has) "🎞️  Change" else "🎞️  GIF or video", Modifier.weight(1f), enabled = progress == null && !busy) {
+                pickGif.launch(arrayOf("image/gif", "video/*"))
             }
             if (has) SoftButton("Remove", Modifier.weight(0.6f), danger = true, enabled = progress == null) { Iris.deleteGif() }
         }
     }
     Text(
-        "The centre is used. Up to 150 frames (~10 s); longer GIFs are trimmed to fit. Needs IRIS 2.3.",
+        "The centre is used. GIFs up to 150 frames (~10 s); videos: the first 8 seconds, converted on this phone. Needs IRIS 2.3.",
         color = th.dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp),
     )
 }
@@ -468,8 +469,6 @@ fun PowerCard(cur: DeviceSettings?) {
     val status by Iris.status.collectAsState()
     val saver = status?.saver == true
     IrisCard(highlighted = saver) {
-        IrisWifiToggle(cur)
-        Spacer(Modifier.height(8.dp))
         if (saver) {
             Text("🪫  Battery saver is on" + (status?.battery?.takeIf { it >= 0 }?.let { " ($it%)" } ?: ""),
                 fontWeight = FontWeight.Bold, fontSize = 16.sp)

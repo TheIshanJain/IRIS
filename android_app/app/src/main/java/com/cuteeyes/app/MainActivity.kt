@@ -36,14 +36,12 @@ import androidx.core.content.ContextCompat
 import com.cuteeyes.app.ui.AppThemes
 import com.cuteeyes.app.ui.ConnectScreen
 import com.cuteeyes.app.ui.ConnectingScreen
-import com.cuteeyes.app.ui.DevScreen
 import com.cuteeyes.app.ui.EyesScreen
 import com.cuteeyes.app.ui.HomeScreen
 import com.cuteeyes.app.ui.IrisTheme
 import com.cuteeyes.app.ui.LocalAppTheme
 import com.cuteeyes.app.ui.PinScreen
 import com.cuteeyes.app.ui.SettingsScreen
-import com.cuteeyes.app.ui.WifiScreen
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,12 +59,11 @@ class MainActivity : ComponentActivity() {
 
 private data class Tab(val emoji: String, val label: String)
 
+// Wi-Fi now lives in Settings; the developer area is hidden at the bottom of Settings → About
 private val tabs = listOf(
     Tab("🏠", "Home"),
-    Tab("📶", "Wi-Fi"),
     Tab("👀", "Eyes"),
     Tab("⚙️", "Settings"),
-    Tab("🛠️", "Developer"),
 )
 
 @Composable
@@ -76,6 +73,7 @@ fun IrisAppUi() {
     val stage by Iris.stage.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    if (tab > 2) tab = 2                                   // older versions had 5 tabs
 
     LaunchedEffect(Unit) {
         Iris.messages.collect { snackbar.showSnackbar(it) }
@@ -128,10 +126,8 @@ fun IrisAppUi() {
                     Box(Modifier.weight(1f)) {
                         when (tab) {
                             0 -> HomeScreen()
-                            1 -> WifiScreen()
-                            2 -> EyesScreen()
-                            3 -> SettingsScreen()
-                            else -> DevScreen()
+                            1 -> EyesScreen()
+                            else -> SettingsScreen()
                         }
                     }
                 }

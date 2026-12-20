@@ -15,6 +15,8 @@ android {
         // Each cloud build gets a higher number automatically, so updates install cleanly
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionName = "2.3.$versionCode"
+        // Where updates come from: this GitHub repo's Releases (set automatically by GitHub Actions)
+        buildConfigField("String", "UPDATE_REPO", "\"${System.getenv("GITHUB_REPOSITORY") ?: ""}\"")
     }
 
     // One fixed key signs every build, so a new APK installs over the old one.
@@ -49,6 +51,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     lint {
         checkReleaseBuilds = false

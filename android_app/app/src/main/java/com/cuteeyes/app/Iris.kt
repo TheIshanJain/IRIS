@@ -187,6 +187,16 @@ object Iris {
         beatSync.value = prefs.getBoolean("beat_sync", false)
         ble = BleClient(appContext, scope)
         BambuWatcher.init(appContext)
+        Updater.init(appContext)
+        DevGate.init(appContext)
+        ble.onSend = { t -> trace('→', t) }
+        scope.launch {                       // automatic updates (see Updater)
+            delay(20_000)
+            while (true) {
+                Updater.autoTick()
+                delay(60_000)
+            }
+        }
 
         scope.launch { ble.lines.collect { handleLine(it) } }
         scope.launch { ble.errors.collect { if (!quietReconnect()) messages.emit(it) } }
@@ -299,6 +309,7 @@ object Iris {
 
     private fun onDisconnected() {
         val wasReady = stage.value == Stage.Ready
+        if (wasReady) lastDisconnect = System.currentTimeMillis()
         stage.value = Stage.Disconnected
         status.value = null
         nearby.value = emptyList()
@@ -326,6 +337,7 @@ object Iris {
             val d = lastDevice ?: return@launch
             if (!ble.isBluetoothOn || stage.value != Stage.Disconnected) return@launch
             reconnectAttempt++
+            reconnects++
             ble.connect(d.first, d.second)
         }
     }
@@ -395,7 +407,33 @@ object Iris {
 
     // ------------------------------------------------------------ incoming
 
+    // ------------------------------------------------------------ developer traffic monitor
+
+    /** Every message to and from IRIS, kept only while the developer area is unlocked. */
+    val traffic = MutableStateFlow<List<String>>(emptyList())
+    @Volatile var msgsIn = 0
+    @Volatile var msgsOut = 0
+    @Volatile var reconnects = 0
+    @Volatile var lastDisconnect = 0L
+
+    private fun trace(dir: Char, text: String) {
+        if (dir == '→') msgsOut++ else msgsIn++
+        if (!devUnlocked.value) return
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        traffic.value = (traffic.value + "$t $dir ${text.take(400)}").takeLast(150)
+    }
+
+    /** Developer console: send a raw JSON command. */
+    fun devRaw(json: String): Boolean {
+        val o = try { JSONObject(json) } catch (e: Exception) { return false }
+        if (!o.has("cmd")) return false
+        DevGate.log("Raw command: ${o.optString("cmd")}")
+        send(o)
+        return true
+    }
+
     private fun handleLine(line: String) {
+        trace('←', line)
         val o = try {
             JSONObject(line)
         } catch (e: Exception) {
@@ -472,6 +510,8 @@ object Iris {
             "ota_progress" -> otaProgress.value = o.optInt("pct")
             "dev_login" -> {
                 devUnlocked.value = o.optBoolean("ok")
+                DevGate.onLoginResult(devUnlocked.value)
+                if (!devUnlocked.value) traffic.value = emptyList()
                 say(o.optString("msg"))
                 if (devUnlocked.value) {
                     send(JSONObject().put("cmd", "dev_status"))
@@ -590,6 +630,7 @@ object Iris {
         send(cmd("dev_logout"))
         devUnlocked.value = false
         devStatus.value = null
+        traffic.value = emptyList()
     }
     fun devRefresh() = send(cmd("dev_status"))
     fun devShowExpression(i: Int) = send(cmd("expr").put("index", i))
@@ -711,17 +752,26 @@ object Iris {
     // ------------------------------------------------------------ GIF (2.3)
 
     /** Read and convert a GIF on the phone; the preview appears in Settings -> My GIF. */
+    /** "Converting video... 40%" while a video is being turned into an animation. */
+    val gifWork = MutableStateFlow<String?>(null)
+
     fun prepareGif(uri: Uri) {
         scope.launch {
             gifBusy.value = true
             gifPrepared.value = null
+            val isVideo = appContext.contentResolver.getType(uri)?.startsWith("video/") == true
+            gifWork.value = if (isVideo) "Converting the video..." else "Getting the GIF ready..."
             val r = withContext(Dispatchers.Default) {
                 try {
-                    val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
-                        val b = input.readBytes()
-                        if (b.size > 20_000_000) null else b
+                    if (isVideo) {
+                        GifMaker.fromVideo(appContext, uri) { p -> gifWork.value = "Converting the video... ${(p * 100).toInt()}%" }
+                    } else {
+                        val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                            val b = input.readBytes()
+                            if (b.size > 20_000_000) null else b
+                        }
+                        bytes?.let { GifMaker.make(it) }
                     }
-                    bytes?.let { GifMaker.make(it) }
                 } catch (e: Exception) {
                     null
                 } catch (e: OutOfMemoryError) {
@@ -729,7 +779,8 @@ object Iris {
                 }
             }
             gifBusy.value = false
-            if (r == null) say("Couldn't read that GIF - try a smaller one")
+            gifWork.value = null
+            if (r == null) say(if (isVideo) "Couldn't convert that video - try a shorter one" else "Couldn't read that GIF - try a smaller one")
             else gifPrepared.value = r
         }
     }
@@ -786,6 +837,27 @@ object Iris {
     }
 
     // ------------------------------------------------------------ music, beats, calls (2.3)
+
+    /** Tour: a pretend call on IRIS for a few seconds. */
+    fun demoCall() {
+        if (stage.value != Stage.Ready || !firmwareAtLeast(status.value?.firmware.orEmpty(), 2, 3)) return say("Connect to IRIS (2.3 or newer) first")
+        send(cmd("call").put("from", "IRIS tour").put("app", "Phone"))
+        scope.launch {
+            delay(7000)
+            send(cmd("call_end"))
+        }
+    }
+
+    /** Tour: headphones on for 10 seconds. */
+    fun demoMusic() {
+        if (stage.value != Stage.Ready || !firmwareAtLeast(status.value?.firmware.orEmpty(), 2, 3)) return say("Connect to IRIS (2.3 or newer) first")
+        send(cmd("music").put("on", true))
+        say("Look at IRIS 🎧")
+        scope.launch {
+            delay(10_000)
+            if (!musicOn) send(cmd("music").put("on", false))
+        }
+    }
 
     fun setBeatSync(on: Boolean) {
         prefs.edit().putBoolean("beat_sync", on).apply()

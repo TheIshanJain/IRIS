@@ -20,6 +20,10 @@
     <!-- Weather and time for IRIS while its own Wi-Fi is off (looked up on the phone) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Install app updates downloaded from your GitHub Releases (Android always asks first) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Developer area: confirm with the phone's own screen lock / fingerprint -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Optional "Dance to the beat": Android's audio Visualizer needs these. Nothing is recorded. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />

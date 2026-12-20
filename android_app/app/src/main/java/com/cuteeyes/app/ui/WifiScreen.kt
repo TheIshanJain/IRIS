@@ -83,7 +83,7 @@ fun WifiScreen() {
             val st = s
             IrisCard {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (st?.online == true) "📶" else if (st?.wifi == "connecting") "⏳" else if (st?.wifiOff == true) "📴" else "🔌", fontSize = 40.sp)
+                    WifiHero(st?.wifi ?: "", th.accent, th.dim, st?.rssi ?: -100)
                     Text(st?.let { wifiText(it) } ?: "Loading...", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                     if (st?.online == true) Text("${signalBars(st.rssi)}  ${st.ip}", color = th.dim, fontSize = 13.sp)
                     if (st?.wifiOff == true) Text("Your phone sends IRIS the time and weather.", color = th.dim, fontSize = 13.sp, textAlign = TextAlign.Center)

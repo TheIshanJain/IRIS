@@ -335,7 +335,13 @@ class BleClient(private val context: Context, private val scope: CoroutineScope)
     // ------------------------------------------------------------------ send
 
     /** Send one JSON message. Returns false if it could not be delivered. */
-    suspend fun send(text: String): Boolean = writeAll(rxChar, (text + "\n").toByteArray(Charsets.UTF_8))
+    /** Developer traffic monitor: sees every message sent to IRIS. */
+    var onSend: ((String) -> Unit)? = null
+
+    suspend fun send(text: String): Boolean {
+        onSend?.invoke(text)
+        return writeAll(rxChar, (text + "\n").toByteArray(Charsets.UTF_8))
+    }
 
     /** Send raw firmware bytes (developer upload). */
     suspend fun sendFirmware(bytes: ByteArray): Boolean = writeAll(fwChar, bytes)
