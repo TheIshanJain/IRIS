@@ -5,25 +5,44 @@
  *   BOOT twice quickly ... go back / leave the menu
  *   flick right / left ... next / previous item (Settings -> Shake -> Menu flick direction)
  *
- * Items: Focus timer, Clock, Relax mode and (when you've sent one) your GIF / photo.
+ *   hold BOOT 1.5 s ...... power menu: Restart / Power off / Factory reset (see Power.h)
+ *
+ * Items: Focus timer, Clock, Relax mode, Bambu monitor and (when you've sent one) your GIF / photo.
  *
  * Focus timer: 15, 30, 60 or 120 minutes; a 5-minute break after every 60 minutes.
  * The phone gets a notification at each break and when the session is done.
  */
 #pragma once
 
-enum class UiMode : uint8_t { None, Menu, FocusPick, Focus, Clock, Relax, Gallery };
+enum class UiMode : uint8_t { None, Menu, FocusPick, Focus, Clock, Relax, Gallery, Bambu, Power, PowerConfirm };
 
-// Single / double click on the BOOT button (with debounce)
+// Single / double click and long hold on the BOOT button (with debounce)
 class BootButton {
 public:
-  int poll(uint32_t now) {                 // 0 nothing, 1 single click, 2 double click
+  int poll(uint32_t now) {                 // 0 nothing, 1 single click, 2 double click, 3 long hold
     bool down = digitalRead(BOOT_BTN) == LOW;
+    if (_ignore) {                         // still held from switching IRIS on: wait for release
+      if (!down) {
+        _ignore = false;
+        _down = false;
+        _clicks = 0;
+        _edgeAt = now;
+      }
+      return 0;
+    }
     if (down != _down && now - _edgeAt > 25) {
       _down = down;
       _edgeAt = now;
-      if (down) _pressed = true;
+      if (down) {
+        _pressed = true;
+        _longFired = false;
+      }
       if (!down) {                         // released
+        if (_longFired) {                  // the end of a long hold is not a click
+          _longFired = false;
+          _clicks = 0;
+          return 0;
+        }
         _clicks++;
         _lastUp = now;
         if (_clicks >= 2) {
@@ -31,6 +50,11 @@ public:
           return 2;
         }
       }
+    }
+    if (_down && !_longFired && now - _edgeAt >= POWER_HOLD_MS) {
+      _longFired = true;
+      _clicks = 0;
+      return 3;
     }
     if (_clicks == 1 && !_down && now - _lastUp > 330) {
       _clicks = 0;
@@ -44,19 +68,23 @@ public:
     return p;
   }
 
+  void ignoreUntilRelease() { _ignore = true; }
+
 private:
-  bool     _down = false, _pressed = false;
+  bool     _down = false, _pressed = false, _longFired = false, _ignore = false;
   uint32_t _edgeAt = 0, _lastUp = 0;
   int      _clicks = 0;
 };
 
 class IrisMenu {
 public:
-  enum Item : uint8_t { IT_FOCUS, IT_CLOCK, IT_RELAX, IT_GALLERY };
+  enum Item : uint8_t { IT_FOCUS, IT_CLOCK, IT_RELAX, IT_BAMBU, IT_GALLERY };
+  enum PowerItem : uint8_t { PW_RESTART, PW_OFF, PW_RESET };
 
   UiMode mode() const { return _mode; }
   bool   active() const { return _mode != UiMode::None; }
   bool   focusRunning() const { return _mode == UiMode::Focus; }
+  void   ignoreButtonUntilRelease() { _btn.ignoreUntilRelease(); }
 
   // ---- input: call every loop. Returns true if the BOOT button was used here ----
   bool poll(uint32_t now) {
@@ -69,8 +97,18 @@ public:
     int flick = imu.takeFlick();
     updateFocus(now);
 
+    if (click == 3) {                                 // long hold: the power menu, from anywhere
+      _swallow = false;
+      bambu.dismissAlert();
+      openPower(now);
+      return true;
+    }
     if (click && _swallow) {
       _swallow = false;
+      return true;
+    }
+    if (click && bambu.alertActive(now)) {            // a press closes the print pop-up
+      bambu.dismissAlert();
       return true;
     }
     if (flick) {
@@ -80,7 +118,8 @@ public:
     if (click == 1) onSelect(now);
     else if (click == 2) onBack(now);
 
-    if (_mode == UiMode::Menu && now - _lastInput > 30000) close();   // forgotten menu
+    if ((_mode == UiMode::Menu || _mode == UiMode::Power || _mode == UiMode::PowerConfirm) &&
+        now - _lastInput > 30000) close();                            // forgotten menu
     return click != 0;
   }
 
@@ -94,6 +133,9 @@ public:
       case UiMode::Clock:     drawClockView(now); break;
       case UiMode::Relax:     relax.draw(now); break;
       case UiMode::Gallery:   drawGallery(now); break;
+      case UiMode::Bambu:     bambu.draw(now); break;
+      case UiMode::Power:     drawPower(now); break;
+      case UiMode::PowerConfirm: drawPowerConfirm(now); break;
       default: break;
     }
   }
@@ -114,7 +156,7 @@ private:
     markActivity();
   }
 
-  int itemCount() const { return (anim.has() || photo.has()) ? 4 : 3; }
+  int itemCount() const { return (anim.has() || photo.has()) ? 5 : 4; }
 
   void onFlick(int dir, uint32_t now) {
     _lastInput = now;
@@ -126,6 +168,8 @@ private:
       case UiMode::Clock:     stepClock(dir, now); break;
       case UiMode::Relax:     relax.step(dir); break;
       case UiMode::Gallery:   if (anim.has() && photo.has()) _galleryGif = !_galleryGif; break;
+      case UiMode::Bambu:     bambu.step(dir); break;
+      case UiMode::Power:     _psel = (_psel + dir + 3) % 3; break;
       default: break;
     }
   }
@@ -148,6 +192,9 @@ private:
         } else if (_sel == IT_RELAX) {
           relax.start();
           open(UiMode::Relax, now);
+        } else if (_sel == IT_BAMBU) {
+          bambu.open();
+          open(UiMode::Bambu, now);
         } else {
           _galleryGif = anim.has();
           open(UiMode::Gallery, now);
@@ -173,6 +220,20 @@ private:
       case UiMode::Relax:
         relax.step(1);
         break;
+      case UiMode::Bambu:                              // main page <-> details
+        bambu.togglePage();
+        break;
+      case UiMode::Power:
+        if (_psel == PW_RESET) open(UiMode::PowerConfirm, now);
+        else {
+          close();
+          requestPower(_psel == PW_OFF ? PA_OFF : PA_RESTART, 0);
+        }
+        break;
+      case UiMode::PowerConfirm:
+        close();
+        requestPower(PA_RESET, 0);
+        break;
       default:
         break;
     }
@@ -184,6 +245,11 @@ private:
       case UiMode::None:      onSelect(now); break;    // double press from the eyes: also opens the menu
       case UiMode::Menu:      close(); break;
       case UiMode::FocusPick: open(UiMode::Menu, now); break;
+      case UiMode::Power:                              // cancel: back to where we were
+      case UiMode::PowerConfirm:
+        if (_beforePower == UiMode::None || _beforePower == UiMode::Power || _beforePower == UiMode::PowerConfirm) close();
+        else open(_beforePower, now);
+        break;
       case UiMode::Focus:
         Log.println("[Focus] Stopped");
         sendFocus("stopped");
@@ -230,12 +296,13 @@ private:
       case IT_FOCUS: iconFocus(x, y, r, c); break;
       case IT_CLOCK: iconClock(x, y, r, c); break;
       case IT_RELAX: iconRelax(x, y, r, c); break;
+      case IT_BAMBU: printerIcon(x, y, r, c == C_LABEL ? C_LABEL : BB_GREEN, 0.6f, 0); break;
       default:       iconGallery(x, y, r, c); break;
     }
   }
 
   const char *itemName(int item) const {
-    static const char *const N[4] = { "Focus timer", "Clock", "Relax mode", "My GIF" };
+    static const char *const N[5] = { "Focus timer", "Clock", "Relax mode", "Bambu monitor", "My GIF" };
     if (item == IT_GALLERY && !anim.has()) return "My photo";
     return N[item];
   }
@@ -272,6 +339,60 @@ private:
   void drawMenu(uint32_t now) {
     printCentered("MENU", 30, 1, C_LABEL);
     carousel(itemCount(), _sel, now, C_CYAN, &IrisMenu::bigMenuIcon, &IrisMenu::menuLabel);
+  }
+
+  // ------------------------------------------------------------------ power menu
+  void openPower(uint32_t now) {
+    if (_mode != UiMode::Power && _mode != UiMode::PowerConfirm) _beforePower = _mode;
+    if (_mode == UiMode::Clock) saveClockChoice();
+    _psel = PW_RESTART;
+    open(UiMode::Power, now);
+  }
+
+  static void iconRestart(int x, int y, int r, uint16_t c) {
+    gfx->fillArc(x, y, r, r - max(3, r / 6), 320, 320 + 300, c);
+    float a = 320 * DEG_TO_RAD;
+    int tx = x + cosf(a) * (r - r / 12), ty = y + sinf(a) * (r - r / 12);
+    gfx->fillTriangle(tx - r / 3, ty - r / 8, tx + r / 6, ty - r / 3, tx + r / 8, ty + r / 4, c);
+  }
+  static void iconPower(int x, int y, int r, uint16_t c) {
+    int t = max(3, r / 6);
+    gfx->fillArc(x, y + r / 10, r, r - t, 300, 300 + 300, c);
+    gfx->fillRoundRect(x - t / 2, y - r, t, r, t / 2, c);
+  }
+  static void iconReset(int x, int y, int r, uint16_t c) {     // a bin with a sparkle
+    int t = max(2, r / 8);
+    gfx->fillRoundRect(x - r * 2 / 3, y - r / 2, r * 4 / 3, t, t / 2, c);
+    gfx->fillRect(x - r / 5, y - r / 2 - t, r * 2 / 5, t, c);
+    gfx->fillRoundRect(x - r / 2, y - r / 2 + t + 2, r, r + r / 3, 3, c);
+    for (int i = -1; i <= 1; i++) gfx->fillRect(x + i * r / 4 - 1, y - r / 3 + t, 2, r, C_BLACK);
+  }
+  static uint16_t powerColour(int i) { return i == PW_RESTART ? C_CYAN : i == PW_OFF ? T_ORANGE : T_RED; }
+  void bigPowerIcon(int v, int x, int y) {
+    bool small = v & 0x100;
+    int i = v & 0xFF;
+    int r = small ? 14 : 30;
+    uint16_t c = small ? C_LABEL : powerColour(i);
+    if (i == PW_RESTART) iconRestart(x, y, r, c);
+    else if (i == PW_OFF) iconPower(x, y, r, c);
+    else iconReset(x, y, r, c);
+  }
+  const char *powerLabel(int i) const {
+    static const char *const L[3] = { "Restart", "Power off", "Factory reset" };
+    return L[i];
+  }
+  void drawPower(uint32_t now) {
+    printCentered("POWER", 30, 1, C_LABEL);
+    carousel(3, _psel, now, powerColour(_psel), &IrisMenu::bigPowerIcon, &IrisMenu::powerLabel);
+  }
+  void drawPowerConfirm(uint32_t now) {
+    gfx->fillArc(MID_X, 120, 112, 106, 0, 360, (now / 400) % 2 ? T_RED : MK_RGB(90, 20, 30));
+    iconReset(MID_X, 66, 24, T_RED);
+    printCentered("Factory reset?", 104, 2, C_WHITE);
+    printCentered("Erases settings, Wi-Fi,", 134, 1, C_LABEL);
+    printCentered("pairing, photo and GIF", 148, 1, C_LABEL);
+    printCentered("press: erase", 176, 2, T_RED);
+    printCentered("2x: cancel", 200, 1, C_LABEL);
   }
 
   // ------------------------------------------------------------------ focus timer
@@ -382,8 +503,8 @@ private:
     uint32_t left = (_phaseLen - el + 999) / 1000;
     float frac = _phaseLen ? (float)el / _phaseLen : 0;
     uint16_t col = _onBreak ? C_GREEN : T_ORANGE;
-    gfx->fillArc(MID_X, 120, 118, 108, 0, 360, MK_RGB(30, 30, 36));
-    if (frac > 0.002f) gfx->fillArc(MID_X, 120, 118, 108, 270, 270 + frac * 360, col);
+    gfx->fillArc(MID_X, 120, 112, 103, 0, 360, MK_RGB(30, 30, 36));      // inside the battery ring
+    if (frac > 0.002f) gfx->fillArc(MID_X, 120, 112, 103, 270, 270 + frac * 360, col);
 
     // concentrating little eyes (or relaxed ones on a break)
     if (_onBreak) {
@@ -462,6 +583,9 @@ private:
   int      _clockStyle = 0;
   uint32_t _clockChangedAt = 0, _savedAt = 0;
   bool     _galleryGif = true;
+
+  int      _psel = 0;
+  UiMode   _beforePower = UiMode::None;
 };
 
 IrisMenu menu;

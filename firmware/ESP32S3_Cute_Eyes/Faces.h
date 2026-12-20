@@ -70,8 +70,8 @@ void drawClockClassic(const WeatherData &w) {
   bool valid = timeValid();
 
   // seconds ring around the edge
-  gfx->fillArc(MID_X, 120, 118, 114, 0, 360, C_TRACK);
-  if (valid) gfx->fillArc(MID_X, 120, 118, 114, 270, 270 + (t.tm_sec + 1) * 6, C_CYAN);
+  gfx->fillArc(MID_X, 120, 113, 109, 0, 360, C_TRACK);                // inside the battery ring
+  if (valid) gfx->fillArc(MID_X, 120, 113, 109, 270, 270 + (t.tm_sec + 1) * 6, C_CYAN);
 
   char buf[24];
   if (valid) {
@@ -368,14 +368,14 @@ void drawClockBinary(const WeatherData &w) {
 void drawClockRings(const WeatherData &w) {
   struct tm t;
   bool ok = clockNow(t);
-  gfx->fillArc(MID_X, 120, 116, 104, 0, 360, MK_RGB(40, 12, 24));
+  gfx->fillArc(MID_X, 120, 112, 101, 0, 360, MK_RGB(40, 12, 24));
   gfx->fillArc(MID_X, 120, 98, 86, 0, 360, MK_RGB(10, 36, 20));
   gfx->fillArc(MID_X, 120, 80, 68, 0, 360, MK_RGB(8, 26, 40));
   if (ok) {
     float h = (t.tm_hour % 12 + t.tm_min / 60.0f) / 12.0f;
     float m = (t.tm_min + t.tm_sec / 60.0f) / 60.0f;
     float s = t.tm_sec / 60.0f;
-    if (h > 0.003f) gfx->fillArc(MID_X, 120, 116, 104, 270, 270 + h * 360, C_PINK);
+    if (h > 0.003f) gfx->fillArc(MID_X, 120, 112, 101, 270, 270 + h * 360, C_PINK);
     if (m > 0.003f) gfx->fillArc(MID_X, 120, 98, 86, 270, 270 + m * 360, C_GREEN);
     if (s > 0.003f) gfx->fillArc(MID_X, 120, 80, 68, 270, 270 + s * 360, C_CYAN);
     char hm[6];

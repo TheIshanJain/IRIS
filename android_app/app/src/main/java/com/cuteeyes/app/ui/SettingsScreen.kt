@@ -188,6 +188,7 @@ fun SettingsScreen() {
         item { PhotoCard(cur) }
         item { MenuCard(cur) }
         item { MusicCard() }
+        item { BambuCard() }
 
         // ------------------------------------------------ shake
         item { SectionTitle("Shake") }

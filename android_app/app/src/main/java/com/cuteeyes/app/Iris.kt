@@ -67,7 +67,7 @@ data class DeviceSettings(
     val eyeTheme: Int = 1, val notifyOn: Boolean = true, val notifySecs: Int = 8, val city: String = "",
     val clockStyle: Int = 0, val aodOn: Boolean = false, val aodMode: Int = 0, val aodExpr: String = "Happy",
     val aodEvery: Int = 30, val aodDim: Boolean = true, val wifiOn: Boolean = true, val hasPhoto: Boolean = false,
-    val hasGif: Boolean = false, val navDir: Int = 0,
+    val hasGif: Boolean = false, val navDir: Int = 0, val battRing: Int = 1,
 ) {
     companion object {
         fun from(o: JSONObject) = DeviceSettings(
@@ -81,7 +81,7 @@ data class DeviceSettings(
             aodExpr = o.optString("aodExpr", "Happy"), aodEvery = o.optInt("aodEvery", 30),
             aodDim = o.optBoolean("aodDim", true), wifiOn = o.optBoolean("wifiOn", true),
             hasPhoto = o.optBoolean("hasPhoto"),
-            hasGif = o.optBoolean("hasGif"), navDir = o.optInt("navDir", 0),
+            hasGif = o.optBoolean("hasGif"), navDir = o.optInt("navDir", 0), battRing = o.optInt("battRing", 1),
         )
     }
 }
@@ -186,6 +186,7 @@ object Iris {
         appThemeId.value = prefs.getString("appTheme", "neon") ?: "neon"
         beatSync.value = prefs.getBoolean("beat_sync", false)
         ble = BleClient(appContext, scope)
+        BambuWatcher.init(appContext)
 
         scope.launch { ble.lines.collect { handleLine(it) } }
         scope.launch { ble.errors.collect { if (!quietReconnect()) messages.emit(it) } }
@@ -340,7 +341,12 @@ object Iris {
         lastTimeSent = 0L                    // the first status report sends the phone's time...
         lastWxSent = 0L                      // ...and the weather, if IRIS is offline
         musicSynced = false                  // ...and whether music is playing
+        irisOff.value = false
         refreshAll()
+        scope.launch {                       // the Bambu monitor's printers, after the first replies
+            delay(2500)
+            sendBambuAll()
+        }
     }
 
     // ------------------------------------------------------------ time + weather from the phone
@@ -419,6 +425,14 @@ object Iris {
                 keepPhoneDataFresh(s)
             }
             "focus" -> onFocusEvent(o.optString("event"), o.optInt("min"))
+            "power" -> when (o.optString("state")) {
+                "off" -> {
+                    irisOff.value = true
+                    say("IRIS switched off. Hold its BOOT button to switch it on.")
+                }
+                "restart" -> say("IRIS is restarting...")
+                "reset" -> say("IRIS was reset to factory settings. Pair it again with the code on its screen.")
+            }
             "battery_saver" -> {
                 val on = o.optBoolean("on")
                 val pct = o.optInt("pct", -1)
@@ -546,6 +560,7 @@ object Iris {
                 "aodDim" -> s.copy(aodDim = value as Boolean)
                 "wifiOn" -> s.copy(wifiOn = value as Boolean)
                 "navDir" -> s.copy(navDir = value as Int)
+                "battRing" -> s.copy(battRing = value as Int)
                 else -> s
             }
         }
@@ -813,6 +828,86 @@ object Iris {
             "resume" -> IrisService.alert(appContext, "Back to focus", "Break's over - IRIS is counting again.", 9)
             "done" -> IrisService.alert(appContext, "Focus session done", "$minutes minutes of focus. Nice work!", 9)
             "stopped" -> say("Focus timer stopped")
+        }
+    }
+
+    // ------------------------------------------------------------ power (2.3)
+
+    /** True after IRIS said it's switching off (until it connects again). */
+    val irisOff = MutableStateFlow(false)
+
+    fun restartIris() = send(cmd("restart"))
+    fun powerOffIris() = send(cmd("power_off"))
+    fun factoryResetIris() = send(cmd("factory_reset"))
+
+    // ------------------------------------------------------------ Bambu monitor (2.3)
+
+    private fun bambuReady() = stage.value == Stage.Ready && firmwareAtLeast(status.value?.firmware.orEmpty(), 2, 3)
+    private val bambuSent = mutableMapOf<Int, String>()
+    private val bambuSentAt = mutableMapOf<Int, Long>()
+    private val pictureLock = kotlinx.coroutines.sync.Mutex()
+
+    /** Names, statuses and pictures of all printers (on connect and when the list changes). */
+    fun sendBambuAll() {
+        if (!bambuReady()) return
+        val names = org.json.JSONArray()
+        BambuWatcher.printers.value.forEach { names.put(it.name.take(24)) }
+        bambuSent.clear()
+        bambuSentAt.clear()
+        scope.launch {
+            ble.send(cmd("bambu_list").put("printers", names).toString())
+            BambuWatcher.statuses.value.forEach { (i, st) -> sendBambuStatus(i, st) }
+            BambuWatcher.pictures.value.forEach { (i, b) -> sendBambuPicture(i, b) }
+        }
+    }
+
+    /** Sent quietly when something visible changed, and at least every 30 s while it's printing. */
+    fun sendBambuStatus(i: Int, st: BambuStatus) {
+        if (!bambuReady()) return
+        val j = st.forIris(i).toString()
+        val now = System.currentTimeMillis()
+        if (bambuSent[i] == j && now - (bambuSentAt[i] ?: 0L) < 30_000) return
+        bambuSent[i] = j
+        bambuSentAt[i] = now
+        scope.launch { ble.send(j) }
+    }
+
+    fun sendBambuAlert(i: Int, kind: String) {
+        if (!bambuReady()) return
+        scope.launch { ble.send(cmd("bambu_alert").put("i", i).put("kind", kind).toString()) }
+    }
+
+    fun clearBambuPicture(i: Int) {
+        if (!bambuReady()) return
+        scope.launch { ble.send(cmd("bambu_img_clear").put("i", i).toString()) }
+    }
+
+    /** The job's preview picture: 96 x 96 RGB565 on the upload channel, in the background. */
+    fun sendBambuPicture(i: Int, b: android.graphics.Bitmap) {
+        if (!bambuReady() || !ble.supportsFirmwareUpload) return
+        scope.launch {
+            pictureLock.lock()
+            try {
+                // never at the same time as a photo, GIF or firmware upload
+                var waited = 0
+                while ((photoProgress.value != null || gifProgress.value != null || fwProgress.value != null) && waited < 120) {
+                    delay(1000); waited++
+                }
+                if (!bambuReady()) return@launch
+                val bytes = withContext(Dispatchers.Default) { BambuWatcher.rgb565(b) }
+                val begin = awaitAck("bambu_img_begin", cmd("bambu_img_begin").put("i", i).put("size", bytes.size), 8_000)
+                if (begin?.optBoolean("ok") != true) return@launch
+                val chunk = ble.chunkSize
+                var off = 0
+                while (off < bytes.size) {
+                    val end = minOf(off + chunk, bytes.size)
+                    if (!ble.sendFirmware(bytes.copyOfRange(off, end))) return@launch
+                    off = end
+                }
+                awaitAck("bambu_img_end", cmd("bambu_img_end"), 8_000)
+            } finally {
+                pictureLock.unlock()
+            }
         }
     }
 

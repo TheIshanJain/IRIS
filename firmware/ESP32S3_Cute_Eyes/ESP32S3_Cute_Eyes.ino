@@ -109,6 +109,7 @@ struct Settings {
   int  aodEvery      = 30;   // seconds between changes (auto-change mode)
   bool aodDim        = true; // dim the screen while showing the always-on display
   bool wifiOn        = true; // IRIS's own Wi-Fi (off = the phone sends time + weather)
+  int  battRing      = 1;    // battery ring round the edge: 0 off, 1 always, 2 for a few seconds on wake
 } settings;
 
 void loadSettings() {
@@ -141,6 +142,7 @@ void loadSettings() {
   settings.aodEvery   = p.getInt("aodEvery", settings.aodEvery);
   settings.aodDim     = p.getBool("aodDim", settings.aodDim);
   settings.wifiOn     = p.getBool("wifiOn", settings.wifiOn);
+  settings.battRing   = constrain(p.getInt("battRing", settings.battRing), 0, 2);
   p.end();
 }
 
@@ -167,6 +169,7 @@ void saveSettings() {
   p.putInt("aodEvery", settings.aodEvery);
   p.putBool("aodDim", settings.aodDim);
   p.putBool("wifiOn", settings.wifiOn);
+  p.putInt("battRing", settings.battRing);
   p.end();
 }
 
@@ -176,6 +179,7 @@ void saveSettings() {
 
 uint32_t lastActivity = 0;
 bool     screenOff    = false;
+uint32_t screenOnAt   = 0;                    // when the screen last came on (battery ring fades in)
 
 // ---------- battery saver (below SAVER_ON_PCT on battery, see Config.h) ----------
 bool batterySaver = false;
@@ -203,6 +207,7 @@ void markActivity() {
   lastActivity = millis();
   if (screenOff) {
     screenOff = false;
+    screenOnAt = lastActivity;
     analogWrite(LCD_BL, backlightLevel());
     Log.println("[Screen] On");
   }
@@ -343,7 +348,10 @@ void flashStatus(const char *name) {
 #include "Faces.h"
 #include "Relax.h"         // relax mode: IRIS doing electronics
 #include "Music.h"         // headphones + vibing while music plays
-#include "Menu.h"          // BOOT-button menu: focus timer, clock, relax, gallery
+#include "Bambu.h"         // Bambu monitor: the user's 3D printers (data from the phone)
+#include "Power.h"         // hold BOOT: restart / power off / factory reset
+#include "BatteryRing.h"   // battery level as a glowing ring round the edge
+#include "Menu.h"          // BOOT-button menu: focus timer, clock, relax, Bambu, gallery
 #include "Notify.h"
 
 NotifyCenter notifications;
@@ -453,6 +461,10 @@ void onFirmwareChunk(const uint8_t *data, size_t len) {
     anim.chunk(data, len);
     return;
   }
+  if (bambu.imgActive()) {                    // a 3D print's preview picture
+    bambu.imgChunk(data, len);
+    return;
+  }
   if (!fwActive || fwFailed) return;
   if (Update.write((uint8_t *)data, len) != len) {
     fwFailed = true;
@@ -547,6 +559,7 @@ void sendSettings() {
   d["hasPhoto"]      = photo.has();
   d["hasGif"]        = anim.has();
   d["navDir"]        = settings.navDir;
+  d["battRing"]      = settings.battRing;
   ble.send(d);
 }
 
@@ -825,6 +838,7 @@ void applySetCommand(JsonDocument &in) {
   if (in["city"].is<const char *>()) weather.setManualCity(in["city"].as<String>());
   if (in["clockStyle"].is<int>())    settings.clockStyle = constrain(in["clockStyle"].as<int>(), 0, NUM_CLOCK_STYLES - 1);
   if (in["navDir"].is<int>())        settings.navDir     = constrain(in["navDir"].as<int>(), 0, 3);
+  if (in["battRing"].is<int>())      settings.battRing   = constrain(in["battRing"].as<int>(), 0, 2);
   if (in["aodOn"].is<bool>())        settings.aodOn      = in["aodOn"].as<bool>();
   if (in["aodMode"].is<int>())       settings.aodMode    = constrain(in["aodMode"].as<int>(), 0, 4);
   if (in["aodExpr"].is<const char *>() && eyesEngine.find(in["aodExpr"].as<const char *>()) >= 0)
@@ -909,7 +923,9 @@ void handleCommand(JsonDocument &in) {
                                          "log", "dev_status", "expressions", "has_icon", "auth",
                                          "icon", "time", "wx",
                                          "notify",     // notify wakes the screen itself, only if shown
-                                         "music", "beat", "call_end" };
+                                         "music", "beat", "call_end",
+                                         "bambu_list", "bambu", "bambu_img_begin", "bambu_img_end",
+                                         "bambu_img_clear" };
   bool isPassive = false;
   for (const char *p : passive)
     if (cmd == p) isPassive = true;
@@ -988,7 +1004,7 @@ void handleCommand(JsonDocument &in) {
     eyesEngine.next();
     sendStatus();
   } else if (cmd == "photo_begin") {
-    if (fwActive) return sendAck("photo_begin", false, "Busy with a firmware upload");
+    if (fwActive || bambu.imgActive()) return sendAck("photo_begin", false, "Busy with another upload - try again in a moment");
     bool ok = photo.beginUpload(in["size"] | 0);
     sendAck("photo_begin", ok, ok ? String("Ready") : String("IRIS can't take a photo right now"));
   } else if (cmd == "photo_end") {
@@ -1000,7 +1016,7 @@ void handleCommand(JsonDocument &in) {
     photo.abortUpload();
     sendAck("photo_abort", true, "Photo cancelled");
   } else if (cmd == "gif_begin") {
-    if (fwActive || photo.active()) return sendAck("gif_begin", false, "Busy with another upload");
+    if (fwActive || photo.active() || bambu.imgActive()) return sendAck("gif_begin", false, "Busy with another upload - try again in a moment");
     bool ok = anim.beginUpload(in["size"] | 0);
     sendAck("gif_begin", ok, ok ? String("Ready") : String("IRIS can't take this GIF (too big, or no storage)"));
   } else if (cmd == "gif_end") {
@@ -1017,6 +1033,30 @@ void handleCommand(JsonDocument &in) {
     saveSettings();
     sendAck("gif_delete", true, "GIF removed");
     sendSettings();
+  } else if (cmd == "restart") {              // power controls from the app
+    sendAck("restart", true, "Restarting IRIS...");
+    requestPower(PA_RESTART, 400);
+  } else if (cmd == "power_off") {
+    sendAck("power_off", true, "Switching IRIS off. Hold BOOT to switch it on.");
+    requestPower(PA_OFF, 400);
+  } else if (cmd == "factory_reset") {
+    sendAck("factory_reset", true, "Erasing IRIS...");
+    requestPower(PA_RESET, 400);
+  } else if (cmd == "bambu_list") {           // Bambu monitor: printer names from the app
+    bambu.setList(in);
+  } else if (cmd == "bambu") {                // one printer's status
+    bambu.update(in);
+  } else if (cmd == "bambu_img_begin") {
+    if (fwActive || photo.active() || anim.active()) return sendAck("bambu_img_begin", false, "Busy with another upload");
+    bool ok = bambu.beginImg(in["i"] | -1, in["size"] | 0);
+    sendAck("bambu_img_begin", ok, ok ? "Ready" : "No room for the picture");
+  } else if (cmd == "bambu_img_end") {
+    bool ok = bambu.endImg();
+    sendAck("bambu_img_end", ok, ok ? "Picture saved" : "Picture transfer failed");
+  } else if (cmd == "bambu_img_clear") {
+    bambu.clearImg(in["i"] | -1);
+  } else if (cmd == "bambu_alert") {          // a print finished / failed (wakes the screen)
+    bambu.alert(in["i"] | -1, in["kind"] | "done");
   } else if (cmd == "music") {                // music playing on the phone: headphones on
     music.setPlaying(in["on"] | false);
   } else if (cmd == "beat") {                 // one beat heard by the phone
@@ -1196,6 +1236,9 @@ void setup() {
   Serial.begin(115200);
   Serial.setTimeout(20);
   pinMode(BOOT_BTN, INPUT_PULLUP);
+  // switched off with the power menu? Only a long hold on BOOT switches IRIS back on
+  bool switchedOnByHold = checkPowerOnHold();
+  if (switchedOnByHold) menu.ignoreButtonUntilRelease();
 
   // release the backlight pin in case an older firmware (2.1) held it for deep sleep
   pinMode(LCD_BL, OUTPUT);
@@ -1271,6 +1314,7 @@ void setup() {
   eyesEngine.set(eyesEngine.firstEnabled());
   autoCycle = settings.autoCycle;
   markActivity();
+  screenOnAt = millis();
 
   // ---- Boot greeting ----
   if (weather.snapshot().haveLocation) {
@@ -1305,6 +1349,7 @@ void loop() {
       }
       music.setPlaying(false);
       callUntil = 0;
+      bambu.abortImg();
     }
   }
 
@@ -1316,6 +1361,9 @@ void loop() {
   // ---- BOOT button + flicks: the menu (focus timer, clock, relax, gallery) ----
   menu.poll(now);
   if (menu.active() && !batterySaver && !screenOff) lastActivity = now;   // menu screens stay on
+
+  // ---- restart / power off / factory reset (power menu or app) ----
+  if (powerPending != PA_NONE && (int32_t)(now - powerAt) >= 0) runPowerAction(powerPending);
 
   // ---- reboot requested (firmware upload / developer) ----
   if (rebootAt && (int32_t)(now - rebootAt) >= 0) {
@@ -1394,6 +1442,7 @@ void loop() {
   if (pinScreen) markActivity();
   if (fwActive || photo.active() || anim.active()) markActivity();
   bool calling  = (int32_t)(now - callUntil) < 0;
+  bool printPop = bambu.alertActive(now);       // "Print done!" / "Print failed"
   bool greeting = (int32_t)(now - greetUntil) < 0;
   bool banner   = (int32_t)(now - bannerStart) >= 0 && (int32_t)(now - bannerUntil) < 0;
   notifications.setDurationHint(settings.notifySecs * 1000UL);
@@ -1405,6 +1454,7 @@ void loop() {
   if (imu.update()) {
     bool overlay = pinScreen || greeting || banner || status;
     if (calling) callUntil = 0;                  // shake hides the call screen
+    else if (printPop) bambu.dismissAlert();
     else if (notif) notifications.dismiss();
     else if (face == Face::Eyes && !overlay && settings.shake) onShake();
     else if (face != Face::Eyes) Log.println("[IMU] Shake -> wake");
@@ -1413,14 +1463,14 @@ void loop() {
   }
 
   // ---- dim the backlight while the always-on display shows ----
-  bool wantDim = face == Face::Aod && settings.aodDim && !greeting && !banner && !pinScreen && !notif && !status && !calling;
+  bool wantDim = face == Face::Aod && settings.aodDim && !greeting && !banner && !pinScreen && !notif && !status && !calling && !printPop;
   if (wantDim != aodDimmed && !screenOff) {
     aodDimmed = wantDim;
     analogWrite(LCD_BL, backlightLevel());
   }
 
   // ---- screen off after the timeout ----
-  if (face == Face::Off && !greeting && !banner && !pinScreen && !notif && !fwActive && !calling) {
+  if (face == Face::Off && !greeting && !banner && !pinScreen && !notif && !fwActive && !calling && !printPop) {
     if (!screenOff) {
       screenOff = true;
       analogWrite(LCD_BL, 0);
@@ -1447,6 +1497,9 @@ void loop() {
   } else if (calling) {
     gfx->fillScreen(C_BLACK);
     drawCall(now);
+  } else if (printPop) {
+    gfx->fillScreen(C_BLACK);
+    bambu.drawAlert(now);
   } else if (notif) {
     if (notifications.inAttention()) eyesEngine.drawNamed("Attention", now % 1200);
     else notifications.draw();
@@ -1474,6 +1527,8 @@ void loop() {
     if (millis() < toastUntil)  drawToast();
     else if (settings.labels)   drawLabel(eyesEngine.name(eyesEngine.current));
   }
+  bool uploading = photo.active() || anim.active();
+  if (!uploading && !pinScreen && !calling && !notif) drawBatteryRing(now);
   drawStatusDots();
   gfx->flush();
 

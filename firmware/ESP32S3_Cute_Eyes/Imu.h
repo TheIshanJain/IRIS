@@ -48,6 +48,13 @@ public:
     return true;
   }
 
+  // Before IRIS switches off: stops reading and puts the QMI8658 to sleep
+  void powerDown() {
+    if (!_ok) return;
+    _sleepReq = true;
+    for (int i = 0; i < 40 && !_asleep; i++) delay(5);
+  }
+
   // Called from the main loop: true once for every detected shake
   bool update() {
     if (!_ok) return false;
@@ -127,6 +134,11 @@ private:
     TickType_t last = xTaskGetTickCount();
     for (;;) {
       vTaskDelayUntil(&last, period);
+      if (_sleepReq) {                                 // switching off: put the sensor to sleep too
+        write8(REG_CTRL7, 0x00);                       // accelerometer + gyroscope off
+        _asleep = true;
+        vTaskDelete(nullptr);
+      }
       uint8_t b[12];
       if (!readBytes(REG_AX_L, b, 12)) continue;
       float x = word(b) / ACC_LSB_PER_G, y = word(b + 2) / ACC_LSB_PER_G, z = word(b + 4) / ACC_LSB_PER_G;
@@ -217,5 +229,6 @@ private:
   float             _bx = 0, _by = 0;
   bool              _baseInit = false;
   volatile int      _flick = 0;
+  volatile bool     _sleepReq = false, _asleep = false;
   uint32_t          _lastFlick = 0;
 };

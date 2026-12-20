@@ -14,6 +14,9 @@
 - 📞 **Incoming calls.** IRIS shows "Incoming call" with the caller's name and app. This works for phone, WhatsApp and similar calls. It clears when you answer, reject or miss the call, or when you shake IRIS.
 - 🎧 **Music.** While anything is playing on your phone (Spotify, YouTube Music...), every expression wears headphones that match your eye style, and IRIS bobs along. The song name and progress bar are never shown. Optional **Dance to the beat** makes it nod in time with the song.
 - 📍 **Delhi greeting.** When IRIS's location is Delhi (or New Delhi), the greeting shows the usual "Namaste", then **BHENCHOD** on its own line. IRIS now also greets you again whenever its location changes.
+- ⏻ **Power with the BOOT button.** Hold BOOT about 2 seconds for **Restart / Power off / Factory reset**. When IRIS is off, hold BOOT again to switch it on. The same three are in the app.
+- 🔋 **Battery ring.** A glowing ring round the edge of the screen shows the battery. The longer the ring, the fuller the battery; it goes teal → green → yellow → orange → red as it empties. It pulses when low, a light runs round it while charging, and it breathes gently when full.
+- 🖨️ **Bambu monitor.** Up to 10 Bambu Lab printers on IRIS: the printer's name in big letters, the job's picture, a progress ring, time left with the finish time, and the printer's state. Flick to change printer, press for details. IRIS pops up when a print is done or fails, and your phone gets a notification.
 
 **Time:** about 30 minutes. Do the parts in order.
 
@@ -34,7 +37,7 @@
 ## Part B: Flash the firmware over USB (10 min)
 
 1. Connect IRIS to the PC with a USB-C cable.
-2. Double-click `cute-eyes\firmware\ESP32S3_Cute_Eyes\ESP32S3_Cute_Eyes.ino`. Arduino IDE opens with **19 tabs** (new ones: Gif, Menu, Music, Relax, RelaxBots, ThemesNew).
+2. Double-click `cute-eyes\firmware\ESP32S3_Cute_Eyes\ESP32S3_Cute_Eyes.ino`. Arduino IDE opens with **22 tabs** (new ones: Bambu, BatteryRing, Gif, Menu, Music, Power, Relax, RelaxBots, ThemesNew).
 3. Check **Tools**. These are the same settings as before:
 
    | Setting | Value |
@@ -111,6 +114,35 @@ Go to the **Eyes** tab, where four new styles sit under the old ones. Each style
 
 ---
 
+### ⏻ Switching IRIS off and on
+- **Hold BOOT for about 2 seconds** to open the power menu. Flick to choose **Restart**, **Power off** or **Factory reset**, then press once. Press twice to cancel.
+- **Factory reset** asks you to press once more first. It erases settings, saved Wi-Fi, location, pairing, photo and GIF; the firmware stays. Afterwards, pair it again with the code on its screen.
+- **To switch IRIS on:** hold BOOT for about 2 seconds. A quick tap does nothing, so a bump in your bag won't wake it.
+- **"Off" is a very deep sleep, not a cut-off.** The board has no way to disconnect its own battery, so a tiny current still flows: expect weeks on standby, not months. For a true zero-drain off you'd need a small hardware switch or soft-latch circuit.
+- The same three buttons are in the app: **Settings → Power & battery**.
+- ⚠️ Holding BOOT **while plugging in USB or pressing RESET** still puts the chip into upload mode, as always. Normal use (waking it, Restart) never does.
+
+### 🔋 Battery ring
+Choose **Always**, **When the screen wakes** or **Off** in **Settings → Power & battery → Battery ring**. It hides itself on call, notification, pairing and upload screens. A few screens moved their own rings slightly inwards to make room: the Classic clock's seconds ring, the Rings clock and the focus timer.
+
+### 🖨️ Bambu monitor
+1. On each printer, note down:
+   - its **IP address** and **access code** (printer screen: **Settings → WLAN**),
+   - its **serial number** (printer screen: **Settings → Device**).
+2. In the app, go to **Settings → Bambu monitor → Add a printer**. Give it the name you want to see on IRIS, then fill in the IP, serial number and access code. You can add up to 10.
+3. Within a few seconds each printer's line shows what it's doing. **Offline** tells you why: wrong IP, wrong access code, or the phone isn't on the same Wi-Fi.
+4. On IRIS, go to **BOOT menu → Bambu monitor**:
+   - **flick** to change printer,
+   - **press once** for details (layer, nozzle and bed temperature, speed),
+   - **press twice** to leave.
+5. When a print finishes or fails, IRIS pops up even outside the menu, and the phone shows a notification. Shake or press to close the pop-up.
+
+Good to know:
+- **Read-only.** The app only ever *reads* the printer's status; it can't start, stop or change anything. On current Bambu firmware that works without changing any printer settings.
+- **The job's picture** is taken from the print file on the printer. Newer Bambu firmware may only allow that with **LAN Only mode + Developer Mode** switched on (printer: **Settings → WLAN**). Without it you'll see an animated printer in place of the picture; everything else still works.
+- **Same Wi-Fi.** The phone must be on the printers' Wi-Fi and within Bluetooth range of IRIS. Away from home, the printers show as Offline.
+- The icon on the Bambu monitor is IRIS's own little printer drawing, not Bambu Lab's logo.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -124,4 +156,8 @@ Go to the **Eyes** tab, where four new styles sit under the old ones. Each style
 | No headphones while music plays | Notification access must be on for IRIS (app Settings → **Allow notification access**). Close and reopen the music app once. |
 | IRIS doesn't nod in time | The phone blocks the audio rhythm. Nothing to fix; the steady groove is the fallback. |
 | No call screen | Notification access must be on. Some dialers don't mark their notifications as calls; tell me which phone and dialer you use. |
+| A printer stays "Offline" | Check its IP (Settings → WLAN on the printer); it can change after a router restart, so give the printer a fixed IP in your router. Make sure the phone is on the same Wi-Fi. |
+| "the printer refused the access code" | The code changes when you switch LAN Only mode on or off. Copy it again from the printer's screen. |
+| No job picture, only the little printer | Switch on LAN Only + Developer Mode on the printer, or just live without the picture. |
+| Holding BOOT doesn't switch IRIS on | The battery may be flat: plug in USB, wait a minute, then hold BOOT again. Or press RESET. |
 | App build fails ("Redeclaration" / "Unresolved") | Old files were left over. Redo Part A (delete both folders first), then commit and push again. Otherwise send me the log. |

@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -45,13 +48,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.cuteeyes.app.BambuConfig
+import com.cuteeyes.app.BambuStatus
+import com.cuteeyes.app.BambuWatcher
 import com.cuteeyes.app.DeviceSettings
 import com.cuteeyes.app.GifMaker
 import com.cuteeyes.app.Iris
+import com.cuteeyes.app.Stage
 import kotlinx.coroutines.delay
 
 // ================================================================ GREETING (moved here from Eyes)
@@ -484,5 +492,198 @@ fun PowerCard(cur: DeviceSettings?) {
                 "a notification, the app, the BOOT button or a battery alert.",
             color = th.dim, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp),
         )
+        Spacer(Modifier.height(6.dp))
+        SelectRow(
+            "Battery ring", "A glowing ring round IRIS's screen: its length and colour show the battery",
+            listOf(1 to "Always", 2 to "When the screen wakes", 0 to "Off"),
+            cur?.battRing ?: 1,
+        ) { Iris.set("battRing", it) }
+        Spacer(Modifier.height(10.dp))
+        PowerButtons()
     }
+}
+
+@Composable
+private fun PowerButtons() {
+    val th = LocalAppTheme.current
+    val off by Iris.irisOff.collectAsState()
+    val stage by Iris.stage.collectAsState()
+    var ask by remember { mutableStateOf<String?>(null) }
+    Text("⏻  Switch IRIS on and off", fontWeight = FontWeight.SemiBold)
+    Text(
+        if (off && stage != Stage.Ready) "IRIS is switched off. Hold its BOOT button for about 2 seconds to switch it on."
+        else "On IRIS: hold BOOT for about 2 seconds for Restart / Power off / Factory reset. " +
+            "When it's off, hold BOOT again to switch it on.",
+        color = th.dim, fontSize = 12.sp, lineHeight = 16.sp,
+    )
+    if (stage == Stage.Ready) {
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SoftButton("Restart", Modifier.weight(1f)) { ask = "restart" }
+            SoftButton("Power off", Modifier.weight(1f)) { ask = "off" }
+            SoftButton("Reset", Modifier.weight(1f), danger = true) { ask = "reset" }
+        }
+    }
+    ask?.let { what ->
+        AlertDialog(
+            onDismissRequest = { ask = null },
+            title = {
+                Text(
+                    when (what) {
+                        "restart" -> "Restart IRIS?"
+                        "off" -> "Switch IRIS off?"
+                        else -> "Factory reset IRIS?"
+                    },
+                )
+            },
+            text = {
+                Text(
+                    when (what) {
+                        "restart" -> "It will be back in a few seconds and reconnect by itself."
+                        "off" -> "To switch it back on, hold its BOOT button for about 2 seconds. " +
+                            "While off it uses very little battery (but not zero)."
+                        else -> "This erases IRIS's settings, saved Wi-Fi, location, pairing, photo and GIF. " +
+                            "You'll pair it again with the code on its screen. Can't be undone."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when (what) {
+                        "restart" -> Iris.restartIris()
+                        "off" -> Iris.powerOffIris()
+                        else -> Iris.factoryResetIris()
+                    }
+                    ask = null
+                }) { Text(if (what == "reset") "Erase" else "Yes", color = if (what == "reset") th.bad else th.accent) }
+            },
+            dismissButton = { TextButton(onClick = { ask = null }) { Text("Cancel", color = th.dim) } },
+            containerColor = th.card,
+            titleContentColor = th.text,
+            textContentColor = th.dim,
+        )
+    }
+}
+
+// ================================================================ BAMBU MONITOR (2.3)
+
+@Composable
+fun BambuCard() {
+    val th = LocalAppTheme.current
+    val list by BambuWatcher.printers.collectAsState()
+    val statuses by BambuWatcher.statuses.collectAsState()
+    val pictures by BambuWatcher.pictures.collectAsState()
+    var editing by remember { mutableStateOf<Int?>(null) }        // -1 = new printer
+    IrisCard {
+        Text("🖨️  Bambu monitor", fontWeight = FontWeight.SemiBold)
+        Text(
+            "Your Bambu Lab printers on IRIS: BOOT menu → Bambu monitor. Flick to change printer, press for details. " +
+                "This phone watches them on your Wi-Fi (read-only) and IRIS pops up when a print is done or fails.",
+            color = th.dim, fontSize = 12.sp, lineHeight = 16.sp,
+        )
+        list.forEachIndexed { i, p ->
+            val st = statuses[i]
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(th.card2)
+                    .clickable { editing = i }.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val pic = pictures[i]
+                Box(Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(th.card), contentAlignment = Alignment.Center) {
+                    if (pic != null) Image(pic.asImageBitmap(), contentDescription = null, modifier = Modifier.size(40.dp))
+                    else Text("🖨️", fontSize = 20.sp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, fontWeight = FontWeight.SemiBold)
+                    Text(bambuLine(st), color = if (st?.online == true) th.accent else th.dim, fontSize = 12.sp)
+                }
+                Text("✏️", fontSize = 16.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (list.size < BambuWatcher.MAX) {
+            PrimaryButton(if (list.isEmpty()) "➕  Add a printer" else "➕  Add another printer (${list.size}/${BambuWatcher.MAX})") { editing = -1 }
+        } else {
+            Text("10 printers is the most IRIS can show.", color = th.dim, fontSize = 12.sp)
+        }
+        Text(
+            "On each printer: Settings → WLAN shows its IP address and access code; Settings → Device shows the serial number. " +
+                "The phone must be on the same Wi-Fi as the printers. The job's picture may need the printer's " +
+                "LAN Only + Developer Mode; without it IRIS shows a little printer instead.",
+            color = th.dim, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+    editing?.let { idx ->
+        BambuDialog(if (idx >= 0) list.getOrNull(idx) else null, onDelete = if (idx >= 0) ({ BambuWatcher.remove(idx); editing = null }) else null,
+            onDismiss = { editing = null }) { cfg ->
+            BambuWatcher.put(if (idx >= 0) idx else null, cfg)
+            editing = null
+        }
+    }
+}
+
+private fun bambuLine(st: BambuStatus?): String {
+    if (st == null) return "Connecting..."
+    if (!st.online) return "Offline: " + (st.problem ?: "not reachable")
+    fun hm(m: Int) = if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
+    return when (st.state) {
+        "RUNNING" -> "Printing ${st.pct}%" + (if (st.remain >= 0) " · ${hm(st.remain)} left" else "")
+        "PREPARE" -> "Preparing"
+        "PAUSE" -> "Paused at ${st.pct}%"
+        "FINISH" -> "Finished" + (if (st.job.isNotBlank()) " · ${st.job}" else "")
+        "FAILED" -> "Failed" + (if (st.job.isNotBlank()) " · ${st.job}" else "")
+        else -> "Idle · bed ${st.bed}°C"
+    }
+}
+
+@Composable
+private fun BambuDialog(start: BambuConfig?, onDelete: (() -> Unit)?, onDismiss: () -> Unit, onSave: (BambuConfig) -> Unit) {
+    val th = LocalAppTheme.current
+    var name by remember { mutableStateOf(start?.name ?: "") }
+    var ip by remember { mutableStateOf(start?.ip ?: "") }
+    var serial by remember { mutableStateOf(start?.serial ?: "") }
+    var code by remember { mutableStateOf(start?.code ?: "") }
+    val ipOk = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(ip.trim())
+    val ok = name.isNotBlank() && ipOk && serial.trim().length >= 8 && code.trim().length >= 6
+    @Composable
+    fun field(label: String, value: String, hint: String, kb: KeyboardType = KeyboardType.Text, onChange: (String) -> Unit) {
+        OutlinedTextField(
+            value = value, onValueChange = onChange, singleLine = true,
+            label = { Text(label) }, placeholder = { Text(hint, color = th.dim) },
+            keyboardOptions = KeyboardOptions(keyboardType = kb),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = th.accent, unfocusedBorderColor = th.dim, cursorColor = th.accent,
+                focusedTextColor = th.text, unfocusedTextColor = th.text, focusedLabelColor = th.accent, unfocusedLabelColor = th.dim,
+            ),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (start == null) "Add a printer" else "Edit printer") },
+        text = {
+            Column {
+                field("Name on IRIS", name, "Lab X1C") { name = it.take(24) }
+                field("IP address", ip, "192.168.1.50", KeyboardType.Uri) { ip = it.trim().take(15) }
+                field("Serial number", serial, "01S00C123456789") { serial = it.trim().uppercase().take(20) }
+                field("Access code", code, "12345678") { code = it.trim().take(12) }
+                Text("The name is what IRIS shows big on its screen.", color = th.dim, fontSize = 11.sp)
+                onDelete?.let {
+                    Spacer(Modifier.height(8.dp))
+                    SoftButton("Remove this printer", danger = true) { it() }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = ok, onClick = { onSave(BambuConfig(name.trim(), ip.trim(), serial.trim(), code.trim())) }) {
+                Text("Save", color = if (ok) th.accent else th.dim)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = th.dim) } },
+        containerColor = th.card,
+        titleContentColor = th.text,
+        textContentColor = th.text,
+    )
 }
